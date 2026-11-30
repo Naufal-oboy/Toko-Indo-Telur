@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import { pool } from "../src/config/database.js";
 
 const expectedTables = [
+  "customers",
+  "dashboard_settings",
   "products",
   "transactions",
   "transaction_items",
@@ -55,7 +57,17 @@ async function verifyDatabase() {
       throw new Error(`Tabel belum tersedia: ${missingTables.join(", ")}.`);
     }
 
-    console.log(`OK: lima tabel aplikasi tersedia (${expectedTables.join(", ")}).`);
+    console.log(`OK: ${expectedTables.length} tabel aplikasi tersedia (${expectedTables.join(", ")}).`);
+
+    const sequence = await client.query(`
+      SELECT 1
+      FROM information_schema.sequences
+      WHERE sequence_schema = 'public' AND sequence_name = 'dashboard_invoice_seq'
+    `);
+    if (sequence.rowCount === 0) {
+      throw new Error("Sequence dashboard_invoice_seq belum tersedia.");
+    }
+    console.log("OK: sequence dashboard_invoice_seq tersedia.");
 
     const foreignKeys = await client.query(`
       SELECT tc.table_name, kcu.column_name, ccu.table_name AS references_table
@@ -125,6 +137,37 @@ async function verifyDatabase() {
         `INSERT INTO stock_movements (product_id, transaction_id, movement_type, quantity_change)
          VALUES (${product.rows[0].id}, ${transaction.rows[0].id}, 'sale', -11)`,
         "P0001",
+      );
+
+      await expectFailure(
+        client,
+        "nama pelanggan kosong",
+        "INSERT INTO customers (name) VALUES ('   ')",
+        "23514",
+      );
+
+      await expectFailure(
+        client,
+        "status pemenuhan nota tidak valid",
+        `INSERT INTO transactions (client_transaction_id, invoice_number, fulfillment_status)
+         VALUES ('${randomUUID()}', 'TEST-STATUS-${randomUUID()}', 'cancelled')`,
+        "23514",
+      );
+
+      await expectFailure(
+        client,
+        "nota unpaid dengan metode pembayaran",
+        `INSERT INTO transactions (client_transaction_id, invoice_number, payment_status, payment_method)
+         VALUES ('${randomUUID()}', 'TEST-PAY-UNPAID-${randomUUID()}', 'unpaid', 'cash')`,
+        "23514",
+      );
+
+      await expectFailure(
+        client,
+        "nota paid tanpa metode pembayaran",
+        `INSERT INTO transactions (client_transaction_id, invoice_number, payment_status, payment_method)
+         VALUES ('${randomUUID()}', 'TEST-PAY-PAID-${randomUUID()}', 'paid', NULL)`,
+        "23514",
       );
 
       await client.query("ROLLBACK");

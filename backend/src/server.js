@@ -55,6 +55,22 @@ app.use((error, req, res, next) => {
     return next(error);
   }
 
+  if (error.type === "entity.parse.failed") {
+    return res.status(400).json({
+      success: false,
+      message: "Format JSON tidak valid.",
+    });
+  }
+
+  if (error.type === "entity.too.large" || error.status === 413) {
+    return res.status(413).json({
+      success: false,
+      message: req.originalUrl.startsWith("/api/dashboard/restore")
+        ? "File backup terlalu besar."
+        : "Ukuran request terlalu besar.",
+    });
+  }
+
   if (error.code === "23505") {
     return res.status(409).json({
       success: false,

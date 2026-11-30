@@ -13,6 +13,9 @@ function fail(message, status = 400) {
 }
 
 function restorePaymentState(receipt) {
+  if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) {
+    fail("Nota backup tidak valid.");
+  }
   const paymentStatus = receipt.paymentStatus ?? "unpaid";
   const suppliedPaymentMethod = receipt.paymentMethod;
   const paidAt = receipt.paidAt ?? null;
