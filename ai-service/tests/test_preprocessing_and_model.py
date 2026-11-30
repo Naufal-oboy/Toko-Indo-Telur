@@ -35,6 +35,12 @@ class TestPreprocessing:
             ("migor 2 liter ready ga?", "minyak goreng 2 liter ada tidak"),
             ("mw psn trigu 5kg dongg!!", "mau pesan terigu 5kg dong"),
             ("   hrg   brs   brpa   yaa???  ", "harga beras berapa ya"),
+            ("assalamu'alaikum kak!", "assalamualaikum kak"),
+            ("hlo kak", "halo kak"),
+            ("hy kak", "halo kak"),
+            ("asalamualaikum bu", "assalamualaikum bu"),
+            ("mau pesen tlr 5 rak", "mau pesan telur 5 rak"),
+            ("ada lowongan kerja nggak kak", "ada lowongan kerja tidak kak"),
             ("!!!???...", ""),
         ],
     )
@@ -50,10 +56,16 @@ class TestPreprocessing:
 
     def test_typo_map_contains_core_grocery_mappings(self) -> None:
         assert TYPO_MAP["telor"] == "telur"
+        assert TYPO_MAP["tlr"] == "telur"
         assert TYPO_MAP["gulaa"] == "gula"
         assert TYPO_MAP["brp"] == "berapa"
         assert TYPO_MAP["migor"] == "minyak goreng"
         assert TYPO_MAP["ready"] == "ada"
+        assert TYPO_MAP["hlo"] == "halo"
+        assert TYPO_MAP["hy"] == "halo"
+        assert TYPO_MAP["asalamualaikum"] == "assalamualaikum"
+        assert TYPO_MAP["pesen"] == "pesan"
+        assert TYPO_MAP["nggak"] == "tidak"
         # 'min' must not be globally rewritten to 'admin' (preserves 'min order')
         assert "min" not in TYPO_MAP
         assert normalize_text("min order berapa?") == "min pesan berapa"
@@ -74,8 +86,19 @@ class TestModelArtifactsAndEvaluation:
 
         report = json.loads(report_path.read_text(encoding="utf-8"))
 
-        # Split metadata & 80/20 deduped invariant
+        # Active DS dataset path (clean repo-relative POSIX path, no Windows drive prefix)
+        dataset_path_str = report["dataset_path"]
+        assert dataset_path_str == "data-science/data/dataset_intent_dummy.csv"
+        assert "\\" not in dataset_path_str
+        assert ":" not in dataset_path_str
+        assert not dataset_path_str.startswith("/")
+
+        # Split metadata & 80/20 deduped invariant for active DS dataset
         assert report["split_ratio"] == "80/20"
+        assert report["total_rows_raw"] == 250
+        assert report["total_rows_deduped"] == 238
+        assert report["train_size"] == 190
+        assert report["test_size"] == 48
         assert report["total_rows_deduped"] <= report["total_rows_raw"]
         assert report["train_size"] + report["test_size"] == report["total_rows_deduped"]
         assert report["test_size"] == round(report["total_rows_deduped"] * 0.2)

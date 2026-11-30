@@ -85,9 +85,11 @@ TYPO_MAP: dict[str, str] = {
     "halo": "halo",
     "hallo": "halo",
     "haloo": "halo",
+    "hlo": "halo",
     "hai": "halo",
     "haii": "halo",
     "hi": "halo",
+    "hy": "halo",
     "helo": "halo",
     "hello": "halo",
     "p": "halo",
@@ -95,6 +97,7 @@ TYPO_MAP: dict[str, str] = {
     "ass": "assalamualaikum",
     "asslm": "assalamualaikum",
     "aslm": "assalamualaikum",
+    "asalamualaikum": "assalamualaikum",
     "assalamuallaikum": "assalamualaikum",
     "assalammualaikum": "assalamualaikum",
     "pgi": "pagi",
@@ -158,6 +161,7 @@ TYPO_MAP: dict[str, str] = {
     "dpt": "dapat",
 }
 
+_APOSTROPHE_RE = re.compile(r"['\u2018\u2019`]+")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9\s]+")
 _REPEAT_3PLUS_RE = re.compile(r"(.)\1{2,}")
 _TRAILING_DOUBLE_VOWEL_RE = re.compile(r"([aiueo])\1+$")
@@ -168,7 +172,7 @@ def normalize_text(text: str) -> str:
     """Normalize Indonesian grocery customer chat text for classification and matching.
 
     Steps:
-    1. Casefold to lowercase.
+    1. Casefold to lowercase and remove intra-word apostrophes (e.g., ``assalamu'alaikum`` -> ``assalamualaikum``).
     2. Strip noisy punctuation/symbols while preserving alphanumeric characters and spaces.
     3. Collapse 3+ consecutive repeated characters (e.g., ``gulaaaa`` -> ``gula``).
     4. Map tokens through ``TYPO_MAP``; if not directly matched, also collapse
@@ -182,6 +186,7 @@ def normalize_text(text: str) -> str:
         text = str(text)
 
     cleaned = text.lower()
+    cleaned = _APOSTROPHE_RE.sub("", cleaned)
     cleaned = _NON_ALNUM_RE.sub(" ", cleaned)
     cleaned = _REPEAT_3PLUS_RE.sub(r"\1", cleaned)
 
