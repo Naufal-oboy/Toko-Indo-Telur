@@ -1,6 +1,6 @@
 # Database Schema — Toko Indo Telur
 
-Dokumentasi skema database PostgreSQL untuk sistem kasir dan inventori Toko Indo Telur, mencakup migration `001_initial_schema.sql`, `002_dashboard.sql`, dan `003_payment_workflow.sql`.
+Dokumentasi skema database PostgreSQL untuk sistem kasir dan inventori Toko Indo Telur, mencakup migration `001_initial_schema.sql`, `002_dashboard.sql`, `003_payment_workflow.sql`, dan `004_fix_payment_state_constraint.sql`.
 
 ## ERD (Entity Relationship Diagram)
 
@@ -181,7 +181,7 @@ Menyimpan pasangan metadata key-value bertipe timestamp untuk operasional dashbo
    - Kolom `transactions.total_amount` selalu diperbarui otomatis oleh trigger `trg_transaction_items_refresh_total` setiap ada penambahan, perubahan, atau penghapusan item di `transaction_items`.
 6. **Relasi Penghapusan (`ON DELETE RESTRICT`):**
    - Seluruh foreign key menggunakan opsi `ON DELETE RESTRICT` sehingga produk yang sudah memiliki riwayat penjualan atau pergerakan stok tidak dapat dihapus secara keras dari database. Gunakan flag soft-delete `is_active = false`.
-7. **Konsistensi Pembayaran:** Migration `003_payment_workflow.sql` menormalkan receipt `unpaid` lama menjadi tanpa metode pembayaran, lalu menegakkan bahwa receipt `unpaid` tidak boleh memiliki `payment_method` maupun `paid_at`. Receipt `paid` dan `partial` wajib mempunyai metode `cash` atau `transfer`; timestamp historis tidak diisi secara sintetis.
+7. **Konsistensi Pembayaran:** Migration `003_payment_workflow.sql` menormalkan receipt `unpaid` lama menjadi tanpa metode pembayaran, lalu migration `004_fix_payment_state_constraint.sql` menyempurnakan `ck_transactions_payment_state` agar receipt `unpaid` tidak memiliki `payment_method` maupun `paid_at`, sedangkan receipt `paid` dan `partial` wajib mempunyai `payment_method` non-null (`cash` atau `transfer`); timestamp historis tidak diisi secara sintetis.
 
 ## Payment API
 
@@ -212,10 +212,9 @@ Untuk mencegah pencatatan transaksi ganda akibat gangguan jaringan atau retry pe
 Dari folder `backend/`:
 ```powershell
 npm.cmd run migrate    # Menjalankan script run-migrations.js dengan advisory lock
-npm.cmd run db:verify  # Memverifikasi 5 tabel awal, foreign key, dan constraint
+npm.cmd run db:verify  # Memverifikasi 7 tabel aplikasi, sequence invoice, foreign key, dan constraint
 ```
 
-### Temuan Implementasi Database untuk Pekerjaan Lanjutan
-Berdasarkan pemeriksaan langsung antara migrasi dan skrip verifikasi:
-1. Skrip `backend/scripts/verify-database.js` saat ini baru memverifikasi 5 tabel dari migrasi `001_initial_schema.sql` (`products`, `transactions`, `transaction_items`, `stock_movements`, `sync_records`). Tabel `customers` dan `dashboard_settings` dari `002_dashboard.sql` belum dimasukkan ke dalam daftar asersi `expectedTables` skrip tersebut (telah dicatat sebagai rekomendasi pekerjaan lanjutan).
-2. Perubahan skema database di masa mendatang wajib dibuat melalui file migrasi baru (misalnya `003_xxx.sql`), tidak diperkenankan mengubah file migrasi `001` atau `002` karena mekanisme checksum SHA-256 pada tabel `schema_migrations` akan menolak file yang berubah.
+### Catatan Pemeliharaan Migration
+1. Skrip `backend/scripts/verify-database.js` memverifikasi 7 tabel aplikasi (`customers`, `dashboard_settings`, `products`, `transactions`, `transaction_items`, `stock_movements`, `sync_records`), sequence `dashboard_invoice_seq`, foreign key, constraint stok, dan constraint status pembayaran (`ck_transactions_payment_state`).
+2. Perubahan skema database di masa mendatang wajib dibuat melalui file migrasi baru (misalnya `005_xxx.sql`), tidak diperkenankan mengubah file migrasi `001` sampai `004` karena mekanisme checksum SHA-256 pada tabel `schema_migrations` akan menolak file yang berubah.

@@ -34,6 +34,7 @@ try {
     [legacyUnpaidId, "LEGACY-UNPAID"],
   );
   await pool.query(await readFile(new URL("../src/database/migrations/003_payment_workflow.sql", import.meta.url), "utf8"));
+  await pool.query(await readFile(new URL("../src/database/migrations/004_fix_payment_state_constraint.sql", import.meta.url), "utf8"));
   const { rows: [legacyUnpaid] } = await pool.query("SELECT payment_method, paid_at FROM transactions WHERE client_transaction_id=$1", [legacyUnpaidId]);
   assert.equal(legacyUnpaid.payment_method, null);
   assert.equal(legacyUnpaid.paid_at, null);
@@ -116,9 +117,43 @@ try {
   await request("/receipts/" + cashReceipt.number + "/status", "PATCH", { status: "delivered" });
   const cashPayment = await request("/receipts/" + cashReceipt.number + "/payment", "PATCH", { paymentMethod: "cash" });
   assert.equal(cashPayment.paymentMethod, "cash");
-  const { rows: [cashPaymentRow] } = await pool.query("SELECT payment_method, payment_status, paid_at FROM transactions WHERE invoice_number=$1", [cashReceipt.number]);
+  const cashPaymentRow = (await pool.query("SELECT payment_method, payment_status, paid_at FROM transactions WHERE invoice_number=$1", [cashReceipt.number])).rows[0];
   assert.deepEqual({ method: cashPaymentRow.payment_method, status: cashPaymentRow.payment_status }, { method: "cash", status: "paid" });
   assert.ok(cashPaymentRow.paid_at);
+
+  const secondDraft = await request("/receipts", "POST", {
+    clientId: randomUUID(), customerId: customer.id, status: "draft", items: [{ key: product.key, quantity: 1, price: 60000 }],
+  }, 201);
+  await request("/receipts/" + secondDraft.number + "/draft", "PUT", { status: "delivered", items: [{ key: product.key, quantity: 1, price: 60000 }] }, 400);
+  await request("/receipts/" + secondDraft.number + "/draft", "PUT", { status: "ready", items: [] }, 400);
+  await request("/receipts/" + secondDraft.number + "/draft", "PUT", { status: "ready", items: [{ key: product.key, quantity: 1, price: 60000 }] });
+  await request("/receipts/" + secondDraft.number + "/draft", "PUT", { status: "draft", items: [{ key: product.key, quantity: 1, price: 60000 }] }, 409);
+  await request("/receipts/" + secondDraft.number + "/status", "PATCH", { status: "ready" });
+  await request("/receipts/" + secondDraft.number + "/status", "PATCH", { status: "delivered" });
+  assert.equal((await request()).items[0].stock, 1);
+
+  const offlineClientId = randomUUID();
+  const offlineCreatedAt = new Date(Date.now() - 3600000).toISOString();
+  await request("/receipts", "POST", {
+    clientId: offlineClientId, customerId: customer.id, status: "ready", createdAt: offlineCreatedAt,
+    items: [{ key: product.key, quantity: 2, price: 60000 }],
+  }, 409);
+  assert.equal((await pool.query("SELECT COUNT(*)::int AS count FROM transactions WHERE client_transaction_id=$1", [offlineClientId])).rows[0].count, 0);
+  assert.equal((await pool.query("SELECT COUNT(*)::int AS count FROM sync_records WHERE client_transaction_id=$1", [offlineClientId])).rows[0].count, 0);
+
+  await request("/products/" + product.key, "PUT", { ...values, price: 60000, stock: 3, expectedStock: 1 });
+  const offlinePayload = {
+    clientId: offlineClientId, customerId: customer.id, status: "ready", createdAt: offlineCreatedAt,
+    items: [{ key: product.key, quantity: 1, price: 60000 }],
+  };
+  const offlineSaved = await request("/receipts", "POST", offlinePayload, 201);
+  await request("/products/" + product.key, "PUT", { ...values, price: 61000, stock: 2, expectedStock: 2 });
+  const offlineRetry = await request("/receipts", "POST", offlinePayload, 201);
+  assert.equal(offlineRetry.number, offlineSaved.number);
+  assert.equal((await pool.query("SELECT COUNT(*)::int AS count FROM transactions WHERE client_transaction_id=$1", [offlineClientId])).rows[0].count, 1);
+  assert.equal((await pool.query("SELECT COUNT(*)::int AS count FROM sync_records WHERE client_transaction_id=$1", [offlineClientId])).rows[0].count, 1);
+  assert.equal((await request()).items[0].stock, 2);
+  await request("/products/" + product.key, "PUT", { ...values, price: 60000, stock: 2, expectedStock: 2 });
 
   await pool.query(`
     INSERT INTO transactions (client_transaction_id, invoice_number, payment_method, payment_status, fulfillment_status)
@@ -140,7 +175,7 @@ try {
   assert.equal(transferredReceipt.paymentStatus, "paid");
   assert.ok(transferredReceipt.paidAt);
   assert.ok(data.lastSync);
-  assert.equal((await pool.query("SELECT COUNT(*)::int AS count FROM stock_movements WHERE movement_type='sale'")).rows[0].count, 2);
+  assert.equal((await pool.query("SELECT COUNT(*)::int AS count FROM stock_movements WHERE movement_type='sale'")).rows[0].count, 4);
 
   await request("/products/" + product.key, "DELETE");
   await request("/receipts", "POST", { ...draft, clientId: randomUUID() }, 409);
@@ -174,6 +209,20 @@ try {
     assert.equal((await request()).items.length, 0);
   }
 
+  const malformedResponse = await fetch(base + "/restore", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{invalid-json",
+  });
+  assert.equal(malformedResponse.status, 400);
+  assert.equal((await malformedResponse.json()).success, false);
+
+  await request("/restore", "POST", { ...backup, version: 1 }, 400);
+  await request("/restore", "POST", { ...backup, receipts: [null] }, 400);
+  for (const table of ["customers", "products", "transactions", "transaction_items", "stock_movements", "sync_records"]) {
+    assert.equal((await pool.query(`SELECT COUNT(*)::int AS count FROM "${schema}".${table}`)).rows[0].count, 0);
+  }
+
   const historicalBackup = structuredClone(backup);
   for (const receipt of historicalBackup.receipts) delete receipt.paidAt;
   const restored = await request("/restore", "POST", historicalBackup);
@@ -204,6 +253,13 @@ try {
   const restoredLatest = await request("/restore", "POST", backup);
   const restoredLatestTransfer = restoredLatest.receipts.find((receipt) => receipt.number === first.number);
   assert.equal(new Date(restoredLatestTransfer.paidAt).getTime(), new Date(backedUpTransfer.paidAt).getTime());
+
+  const postRestoreProduct = await request("/products", "POST", { name: "Beras uji", category: "Beras", unit: "kg", price: 15000, stock: 10 }, 201);
+  const postRestoreReceipt = await request("/receipts", "POST", {
+    clientId: randomUUID(), customerId: restoredLatest.customers[0].id, status: "ready",
+    items: [{ key: postRestoreProduct.key, quantity: 2, price: 15000 }],
+  }, 201);
+  assert.ok(Number(postRestoreReceipt.number.slice(3)) > Number(offlineSaved.number.slice(3)));
   console.log("OK: migration pembayaran, pelanggan, produk, stok atomik, nota idempoten, pembayaran, dan backup/pemulihan.");
 } finally {
   if (server) await new Promise((resolve) => server.close(resolve));

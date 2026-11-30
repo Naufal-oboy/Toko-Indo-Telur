@@ -19,8 +19,8 @@ Sistem Nota Digital & Chatbot Toko Indo Telur adalah aplikasi kasir berbasis web
 | Status | Fitur & Komponen | Keterangan Verifikasi |
 | --- | --- | --- |
 | **Implemented** | API Produk (`/api/products`) | CRUD produk lengkap dengan validasi SKU, nama, harga non-negatif (`GET`, `POST`, `PUT`, `DELETE`). |
-| **Implemented** | API Dashboard (`/api/dashboard`) | Endpoint agregat snapshot data toko (`GET /`), CRUD pelanggan (`POST /customers`), CRUD produk dashboard dengan pengelolaan stok (`POST`, `PUT`, `DELETE /products`), pembuatan nota (`POST /receipts`), pembaruan status pemenuhan (`PATCH /receipts/:number/status`), pencatatan pembayaran (`PATCH /receipts/:number/payment`), serta backup & restore (`POST /backup`, `POST /restore`). |
-| **Implemented** | Database & Migration PostgreSQL | Migration `001_initial_schema.sql` (5 tabel inti), `002_dashboard.sql` (`customers`, `dashboard_settings`, sequence invoice), dan `003_payment_workflow.sql` (status/metode pembayaran serta `paid_at`). Constraint stok, trigger audit movement, dan idempotency teruji. |
+| **Implemented** | API Dashboard (`/api/dashboard`) | Endpoint agregat snapshot data toko (`GET /`), CRUD pelanggan (`POST /customers`), CRUD produk dashboard dengan pengelolaan stok (`POST`, `PUT`, `DELETE /products`), pembuatan nota (`POST /receipts`), edit nota draft (`PUT /receipts/:number/draft`), pembaruan status pemenuhan (`PATCH /receipts/:number/status`), pencatatan pembayaran (`PATCH /receipts/:number/payment`), serta backup & restore (`POST /backup`, `POST /restore`). |
+| **Implemented** | Database & Migration PostgreSQL | Migration `001_initial_schema.sql` (5 tabel inti), `002_dashboard.sql` (`customers`, `dashboard_settings`, sequence invoice), `003_payment_workflow.sql` (status/metode pembayaran serta `paid_at`), dan `004_fix_payment_state_constraint.sql` (memastikan status `paid`/`partial` wajib memiliki metode pembayaran non-null). Constraint stok, trigger audit movement, dan idempotency teruji. |
 | **Implemented** | Frontend Dashboard Kasir | Antarmuka React 19 + Vite: pembuatan nota 3-langkah (pelanggan, barang, simpan), riwayat nota terfilter, ekspor CSV, manajemen produk dan pelanggan, serta antarmuka backup/restore JSON. |
 | **Implemented** | Ekspor Riwayat CSV | Mengunduh file `.csv` riwayat nota langsung dari browser. |
 | **Implemented** | AI Intent Classification & Product Matcher | Layanan FastAPI port 8000: klasifikasi 5 kelas intent (`sapaan`, `format_pesanan`, `cek_stok`, `cek_harga`, `lainnya`) dengan model `tfidf_linear_svc` (akurasi 0.9250 pada dataset dummy internal AI), pencocokan produk toleran typo via RapidFuzz, dan saran balasan Gemini. |
@@ -199,7 +199,7 @@ Jalankan perintah berikut dari folder `backend/`:
 ```powershell
 cd backend
 npm.cmd install
-npm.cmd run migrate       # Menjalankan migrasi 001 hingga 003 secara idempoten
+npm.cmd run migrate       # Menjalankan migrasi 001 hingga 004 secara idempoten
 npm.cmd run db:verify     # Memverifikasi integritas tabel & constraint (rollback aman)
 npm.cmd run dev           # Menjalankan backend di http://localhost:3000
 ```
@@ -248,7 +248,7 @@ Pengujian yang sudah dapat dijalankan dan diverifikasi di repository ini:
    cd backend
    npm.cmd run db:verify
    ```
-   *Memverifikasi 5 tabel aplikasi awal, 5 foreign key, validasi harga non-negatif, stok non-negatif, pencegahan stok minus pada penjualan, serta trigger audit movement (data uji selalu di-rollback).*
+   *Memverifikasi 7 tabel aplikasi (`customers`, `dashboard_settings`, `products`, `transactions`, `transaction_items`, `stock_movements`, `sync_records`), sequence `dashboard_invoice_seq`, foreign key, validasi harga/stok non-negatif, pencegahan stok minus pada penjualan, constraint status pembayaran, serta trigger audit movement (data uji selalu di-rollback).*
 
 2. **Integration Test Product API (`backend/`):**
    ```powershell
@@ -305,6 +305,7 @@ Pengujian yang sudah dapat dijalankan dan diverifikasi di repository ini:
 | `PUT` | `/api/dashboard/products/:id` | Ubah produk dashboard & sesuaikan stok via stock_movements |
 | `DELETE` | `/api/dashboard/products/:id` | Nonaktifkan produk dashboard (soft delete `is_active=false`) |
 | `POST` | `/api/dashboard/receipts` | Buat nota baru (status `draft` / `ready`; potong stok jika `ready`) |
+| `PUT` | `/api/dashboard/receipts/:number/draft` | Ubah item dan status (`draft` / `ready`) pada nota berstatus `draft`; ditolak `409` jika bukan draft, potong stok sekali saat beralih menjadi `ready` |
 | `PATCH` | `/api/dashboard/receipts/:number/status` | Ubah status nota (`ready`, `delivered`) |
 | `PATCH` | `/api/dashboard/receipts/:number/payment` | Catat pembayaran `cash` atau `transfer` untuk nota `delivered` yang `unpaid`; retry dengan metode sama mengembalikan pembayaran yang sama tanpa mengubah `paid_at`, sedangkan metode berbeda ditolak. |
 | `POST` | `/api/dashboard/backup` | Unduh cadangan JSON produk, pelanggan, nota, dan stok terkini |
