@@ -350,3 +350,34 @@ docker run --rm -p 8000:8000 --env-file .env toko-indo-telur-ai-service
    - `USE_SAMPLE_PRODUCTS_FALLBACK=true` *(set `false` jika ingin ketat hanya memakai backend live)*
    - `CORS_ORIGINS` (domain frontend & backend yang diizinkan, dipisahkan koma)
 4. Atur **Health Check Path** ke `/ai/health` lalu verifikasi respons `200 OK` dengan `model_loaded: true`.
+
+---
+
+## 13. Deployment Publik & Hasil Verifikasi Online (`AI-04` & `NFR-10`)
+
+Layanan REST API AI dan simulator chatbot demo telah di-deploy secara publik (gratis tanpa kartu kredit) di **Hugging Face Spaces**:
+
+- **URL Publik & UI Simulator Demo:** `https://winsencoded-toko-indo-telur-ai.hf.space`
+- **Swagger UI Publik:** `https://winsencoded-toko-indo-telur-ai.hf.space/docs`
+- **Health Check Endpoint:** `https://winsencoded-toko-indo-telur-ai.hf.space/ai/health`
+- **Space Repository:** `https://huggingface.co/spaces/WinsenCoded/toko-indo-telur-ai`
+
+### Hasil Verifikasi Endpoint Publik (1 Desember 2026)
+
+Seluruh skenario berikut diuji langsung terhadap URL publik di atas (`model_name: tfidf_linear_svc`, `gemini_model: gemini-3.5-flash-lite`, tanpa membocorkan kredensial/API key):
+
+| Endpoint | Skenario / Input | Status HTTP | Hasil Aktual | Status |
+| --- | --- | :---: | --- | :---: |
+| `GET /ai/health` | Pemeriksaan kesiapan & keamanan config | `200` | `model_loaded: true`, `gemini_configured: true`, `backend_configured: true`, nol secret bocor | **LULUS** |
+| `GET /docs` | Akses dokumentasi interaktif Swagger UI | `200` | Halaman Swagger UI terbuka normal | **LULUS** |
+| `POST /ai/predict-intent` | Input valid + typo (`"stok telor ada?"`) | `200` | `normalized_message: "stok telur ada"`, `intent: "cek_stok"` (`confidence: 0.9714`) | **LULUS** |
+| `POST /ai/predict-intent` | Input invalid kosong (`""`) | `422` | Ditolak dengan pesan validasi jelas (`Pesan tidak boleh kosong atau hanya spasi.`) | **LULUS** |
+| `POST /ai/chatbot/respond` | `"halo"` (`TC-07`) | `200` | `intent: "sapaan"`, `source: "gemini"`, `fallback_used: false`, balasan ramah Toko Indo Telur | **LULUS** |
+| `POST /ai/chatbot/respond` | `"mau pesan"` (`TC-07`) | `200` | `intent: "format_pesanan"`, `source: "gemini"`, memuat format resmi (Nama/Toko, Barang & Jumlah, Alamat) | **LULUS** |
+| `POST /ai/chatbot/respond` | `"harga gulaa berapa?"` (`TC-08`) | `200` | `intent: "cek_harga"`, `source: "gemini"`, cocok ke `Gula Pasir 1 kg` (`Rp17.500/kg`, status `tersedia` + catatan `perkiraan`) | **LULUS** |
+| `POST /ai/chatbot/respond` | `"stok telur ada?"` normal (`TC-08`) | `200` | `intent: "cek_stok"`, `source: "gemini"`, cocok ke `Telur Ayam Ras 1 Rak` (`tersedia`, `perkiraan 24 rak` + disclaimer offline) | **LULUS** |
+| `POST /ai/chatbot/respond` | `"stok telur ada?"` + `auto_reply_stock_enabled: false` (`Risiko #3`) | `200` | `fallback_reason: "auto_reply_stock_disabled"`, tidak membocorkan stok dan mengarahkan ke balasan manual pemilik | **LULUS** |
+| `POST /ai/chatbot/respond` | `"stok emas batangan ada?"` (`TC-08`) | `200` | `query_status: "not_found"`, `source: "gemini"`, balasan sopan tanpa mengarang harga | **LULUS** |
+| `POST /ai/chatbot/respond` | `"harga gula berapa?"` + `simulate_failure: true` (`TC-10`) | `200` | `source: "fallback_rule"`, `fallback_used: true`, `fallback_reason: "simulated_failure"`, balasan akurat (`Rp17.500/kg` + catatan perkiraan) | **LULUS** |
+
+*(Catatan: Saat ini `BACKEND_BASE_URL` belum diarahkan ke backend Express publik sehingga simulator publik memakai katalog contoh `sample_products.json` (`data_source: "sample_catalog"`). Setelah backend Express online tersedia, cukup atur variable `BACKEND_BASE_URL` di Hugging Face Space Settings untuk membaca data PostgreSQL secara read-only.)*
