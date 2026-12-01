@@ -30,6 +30,7 @@ from sklearn.pipeline import FeatureUnion, Pipeline
 from sklearn.svm import LinearSVC
 
 AI_SERVICE_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = AI_SERVICE_ROOT.parent
 if str(AI_SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(AI_SERVICE_ROOT))
 
@@ -310,12 +311,16 @@ def run_training_pipeline(
 
     train_pct = round((1.0 - test_size) * 100)
     test_pct = round(test_size * 100)
+    resolved_dataset = dataset_path.resolve()
     try:
-        display_dataset_path = dataset_path.resolve().relative_to(AI_SERVICE_ROOT).as_posix()
+        display_dataset_path = resolved_dataset.relative_to(AI_SERVICE_ROOT).as_posix()
     except ValueError:
-        display_dataset_path = str(dataset_path)
+        try:
+            display_dataset_path = resolved_dataset.relative_to(REPO_ROOT).as_posix()
+        except ValueError:
+            display_dataset_path = dataset_path.as_posix()
 
-    is_default_dummy = dataset_path.resolve() == DEFAULT_DATASET_PATH.resolve()
+    is_default_dummy = resolved_dataset == DEFAULT_DATASET_PATH.resolve()
     dataset_disclaimer = DATASET_DISCLAIMER if is_default_dummy else CUSTOM_DATASET_DISCLAIMER
 
     report: dict[str, Any] = {

@@ -24,35 +24,34 @@ Tujuan layanan AI ini adalah menyediakan respons awal yang cepat, sopan, dan ter
 
 ## 2. Sumber Dataset, Status Model & Alur Handoff Data Science
 
-### Sumber Dataset Saat Ini & Perbandingan Eksperimen
-1. **Dataset AI Service Internal (`data/intent_dataset_dummy.csv`):**
-   - Berisi **202 baris mentah** yang menghasilkan **200 data unik** setelah pembersihan dan deduplikasi (seimbang 40 data per kelas intent).
-   - Menghasilkan model terbaik `tfidf_linear_svc` dengan **Accuracy 0.9250** dan **Macro-F1 0.9229** pada test set terpisah (40 sampel).
-2. **Dataset Tim Data Science (`data-science/data/dataset_intent_dummy.csv`):**
-   - Folder `data-science` memiliki dataset intent dummy tersendiri berisi **250 pesan dummy** (50 sampel per kelas intent).
-   - Evaluasi baseline Data Science (`data-science/evaluasi_intent.py`) menggunakan TF-IDF dan Naive Bayes menghasilkan **Accuracy 0.86** dan **Macro-F1 0.86**.
+### Dataset Pelatihan Aktif & Riwayat Dataset
+1. **Dataset Pelatihan Aktif — Handoff Tim Data Science (`data-science/data/dataset_intent_dummy.csv`):**
+   - Model aktif (`artifacts/intent_model.joblib`) telah dilatih ulang menggunakan dataset handoff Data Science berisi **250 baris mentah** yang menghasilkan **238 baris unik** setelah normalisasi teks & deduplikasi (`0` konflik label; `12` duplikat teks ternormalisasi dihapus sebelum pemisahan data).
+   - Distribusi kelas setelah deduplikasi: `cek_harga: 50`, `cek_stok: 49`, `format_pesanan: 50`, `lainnya: 49`, `sapaan: 40`.
+   - Dibagi secara stratified **80/20** (`random_state = 42`) menjadi **190 sampel latih** dan **48 sampel uji** tanpa irisan data.
+2. **Dataset Dummy Awal Pekan 1 (`ai-service/data/intent_dataset_dummy.csv`):**
+   - Dataset dummy sintetis internal awal yang digunakan pada Pekan 1 sebelum handoff dataset Data Science (**202 baris mentah** $\rightarrow$ **200 baris unik**, seimbang 40 sampel per kelas). Tetap dipertahankan sebagai data uji lokal tambahan bersama katalog contoh `ai-service/data/sample_products.json`.
+3. **Privasi & Batasan Data (`BR-09` & `NFR-05`):**
+   - Seluruh dataset bersifat **sintetis/dummy tanpa PII** (tidak memuat nomor telepon, nama pelanggan nyata, maupun isi percakapan WhatsApp asli UMKM). Metrik evaluasi pada data dummy **tidak diklaim** mewakili performa produksi ataupun kinerja penjualan nyata UMKM.
 
-> **PENTING — Larangan Membandingkan Langsung:**
-> Metrik **0.925** pada AI Service dan **0.86** pada Data Science **tidak boleh dibandingkan secara langsung** karena menggunakan dataset yang berbeda, jumlah data berbeda, dan protokol eksperimen yang berbeda.
-> Model pada AI Service saat ini **belum dilatih ulang (retrain)** menggunakan dataset Data Science 250 baris tersebut. Jangan menyatakan model AI service sudah diperbarui dengan data DS sebelum proses retraining benar-benar dijalankan.
+> **Catatan Perbandingan dengan Baseline Standalone DS (`data-science/README.md` §6):**
+> Jangan membandingkan langsung metrik model aktif `ai-service` dengan angka baseline standalone `data-science/evaluasi_intent.py` (**Accuracy `0.86`**, **Macro-F1 `0.86`**) karena prapemrosesan & deduplikasi teks (238 baris unik vs 250 baris mentah), ukuran split uji (`48` vs `50` sampel), serta ekstraksi fitur dan algoritmanya berbeda.
 
-### Alur Handoff Dataset Tim Data Science ke AI Service
-Agar model AI service dapat diperbarui dengan data final tim Data Science (`DS-04`), alur kerja handoff dilakukan sebagai berikut:
-1. Tim Data Science menyelesaikan kurasi, validasi sintaks, dan pengujian baseline pada `data-science/data/dataset_intent_dummy.csv`.
-2. Tim Data Science menyerahkan path dataset CSV yang sudah divalidasi ke AI Service. Skema CSV wajib berupa UTF-8 dengan dua kolom header:
-   ```csv
-   text,intent
-   stok telor ada?,cek_stok
-   harga gulaa brp?,cek_harga
-   ```
-3. Tim AI Service menjalankan skrip retraining resmi:
-   ```bash
-   python src/train_evaluate.py \
-     --dataset ../data-science/data/dataset_intent_dummy.csv \
-     --output-model artifacts/intent_model.joblib \
-     --output-report artifacts/evaluation_report.json
-   ```
-4. Skrip secara otomatis menormalkan teks, mendeduplikasi data, membagi train/test (80/20 stratified), membandingkan 3 model pipeline, mengekspor model terbaik baru, dan memperbarui metadata `artifacts/evaluation_report.json`.
+### Skema CSV & Cara Retrain (`DS-04`)
+Untuk melatih ulang model dengan dataset terbaru atau dataset final `DS-04`, siapkan CSV UTF-8 dengan dua kolom header (`text,intent`):
+```csv
+text,intent
+stok telor ada?,cek_stok
+harga gulaa brp?,cek_harga
+```
+Lalu jalankan skrip pelatihan resmi dari folder `ai-service/`:
+```bash
+python src/train_evaluate.py \
+  --dataset ../data-science/data/dataset_intent_dummy.csv \
+  --output-model artifacts/intent_model.joblib \
+  --output-report artifacts/evaluation_report.json
+```
+Skrip secara otomatis menormalkan teks, mendeduplikasi data (dan menolak label konflik/tidak sah), membagi train/test (80/20 stratified), membandingkan 3 model pipeline + 5-Fold CV, mengekspor model terbaik baru, dan memperbarui `artifacts/evaluation_report.json`.
 
 ---
 
@@ -60,10 +59,10 @@ Agar model AI service dapat diperbarui dengan data final tim Data Science (`DS-0
 
 Seluruh teks pesan pelanggan (saat pelatihan maupun inferensi) diproses secara identik oleh `normalize_text()` pada `src/preprocessing.py`:
 
-1. **Casefolding**: Mengubah seluruh teks menjadi huruf kecil (*lowercase*).
+1. **Casefolding & penghapusan apostrof intra-kata**: Mengubah seluruh teks menjadi huruf kecil (*lowercase*) dan menghapus tanda apostrof/petik tunggal di dalam kata (`'`, `'`, `'`, `` ` ``) agar variasi ejaan salam tetap menyatu (contoh: `assalamu'alaikum` $\rightarrow$ `assalamualaikum`).
 2. **Pembersihan karakter non-alfanumerik**: Menghapus tanda baca dan simbol berisik (`?`, `!`, `.`, `,`, dll.) sambil mempertahankan huruf, angka, dan spasi.
 3. **Pemangkasan huruf berulang ($\ge 3$ kali)**: Mengubah pengulangan huruf berlebihan menjadi satu karakter (contoh: `gulaaaa` $\rightarrow$ `gula`, `haloooo` $\rightarrow$ `halo`).
-4. **Normalisasi kamus slang & typo (`TYPO_MAP`) + vokal ganda akhir**: Memetakan singkatan dan salah ketik umum chat grosir sembako Indonesia (contoh: `telor` $\rightarrow$ `telur`, `gulaa` $\rightarrow$ `gula`, `brp`/`brpa`/`brapa` $\rightarrow$ `berapa`, `hrg`/`hrga` $\rightarrow$ `harga`, `ready`/`redi`/`redy` $\rightarrow$ `ada`, `migor` $\rightarrow$ `minyak goreng`, `trigu` $\rightarrow$ `terigu`, `psn`/`pesen`/`order` $\rightarrow$ `pesan`, `ga`/`gak`/`gk`/`tdk` $\rightarrow$ `tidak`), serta memangkas vokal ganda di akhir kata yang tidak masuk kamus langsung.
+4. **Normalisasi kamus slang & typo (`TYPO_MAP`) + vokal ganda akhir**: Memetakan singkatan dan salah ketik umum chat grosir sembako Indonesia — termasuk variasi dari dataset Data Science — seperti `telor`/`tlr` $\rightarrow$ `telur`, `gulaa` $\rightarrow$ `gula`, `brp`/`brpa`/`brapa` $\rightarrow$ `berapa`, `hrg`/`hrga` $\rightarrow$ `harga`, `ready`/`redi`/`redy` $\rightarrow$ `ada`, `migor` $\rightarrow$ `minyak goreng`, `trigu` $\rightarrow$ `terigu`, `psn`/`pesen`/`order` $\rightarrow$ `pesan`, `ga`/`gak`/`gk`/`nggak`/`tdk` $\rightarrow$ `tidak`, serta variasi sapaan `hlo`/`hy`/`hai`/`p` $\rightarrow$ `halo` dan `asalamualaikum`/`asslm` $\rightarrow$ `assalamualaikum`. Token yang tidak cocok langsung dipangkas vokal ganda akhirnya lalu dicek ulang ke `TYPO_MAP`. Token `min` sengaja tidak dipetakan global agar frasa seperti `"min order berapa?"` tetap mempertahankan makna minimal pesanan.
 5. **Normalisasi spasi**: Menggabungkan spasi ganda dan menghapus spasi di awal/akhir teks.
 
 Untuk pencarian produk (`src/product_matcher.py`), kueri yang sudah dinormalisasi dibersihkan dari *stopword* tanya/sapaan, difilter ketat hanya pada produk aktif (`is_active == True`), lalu dicocokkan dengan **RapidFuzz** (*token-to-token alignment* & skor *tie-breaker* ukuran kemasan) sehingga mampu membedakan status `matched`, `missing_product_name` (mis. `"stok ada?"`), dan `not_found` (mis. `"stok emas batangan ada?"`).
@@ -74,8 +73,8 @@ Untuk pencarian produk (`src/product_matcher.py`), kueri yang sudah dinormalisas
 
 Skrip `src/train_evaluate.py` melatih dan membandingkan **3 kandidat pipeline `scikit-learn`** pada pembagian data dan metrik yang identik:
 
-- **Pencegahan *data leakage*:** Teks dinormalisasi dan dideduplikasi **sebelum** dilakukan pemisahan data (`202` baris mentah $\rightarrow$ `200` baris unik). Skrip melakukan asersi eksplisit bahwa irisan `set(x_train).intersection(set(x_test))` wajib kosong.
-- **Pembagian data:** Stratified split **80/20** (`train_size = 160`, `test_size = 40`, `random_state = 42`, masing-masing **8 sampel uji per kelas**). Seluruh *vectorizer* TF-IDF hanya di-`fit` pada `x_train`.
+- **Pencegahan *data leakage*:** Teks dinormalisasi dan dideduplikasi **sebelum** dilakukan pemisahan data (`250` baris mentah $\rightarrow$ `238` baris unik, `0` konflik label). Skrip melakukan asersi eksplisit bahwa irisan `set(x_train).intersection(set(x_test))` wajib kosong.
+- **Pembagian data:** Stratified split **80/20** (`train_size = 190`, `test_size = 48`, `random_state = 42`; `10` sampel uji masing-masing untuk `cek_harga`, `cek_stok`, `format_pesanan`, `lainnya`, dan `8` sampel uji untuk `sapaan`). Seluruh *vectorizer* TF-IDF hanya di-`fit` pada `x_train` (termasuk di dalam setiap fold 5-Fold CV).
 
 | ID Model | Konfigurasi Pipeline | Karakteristik |
 | --- | --- | --- |
@@ -130,26 +129,28 @@ Model terbaik disimpan ke `artifacts/intent_model.joblib` (terpisah dari fungsi 
 
 ## 7. Hasil Evaluasi Perbandingan 3 Model
 
-Seluruh angka berikut diambil langsung dari `artifacts/evaluation_report.json` (dataset `data/intent_dataset_dummy.csv`: **202** baris mentah $\rightarrow$ **200** baris unik, split stratified **80/20** dengan **160** sampel latih dan **40** sampel uji identik, `random_state = 42`):
+Seluruh angka berikut diambil langsung dari `artifacts/evaluation_report.json` (dataset `data-science/data/dataset_intent_dummy.csv`: **250** baris mentah $\rightarrow$ **238** baris unik dengan `0` konflik label, split stratified **80/20** dengan **190** sampel latih dan **48** sampel uji identik, `random_state = 42`):
 
-| Model | Konfigurasi Pipeline | Accuracy (Test) | Macro-F1 (Test) | 5-Fold CV Macro-F1 (Train) | Latensi (ms/pesan) | Status |
-| --- | --- | :---: | :---: | :---: | :---: | :---: |
-| **`tfidf_linear_svc`** | `FeatureUnion(TF-IDF word 1-2 + char_wb 3-5) + CalibratedClassifierCV(LinearSVC, cv=3)` | **0.9250** | **0.9229** | `0.9554 ± 0.0345` | `2.4325` | **Terpilih** |
-| `tfidf_logreg` | `FeatureUnion(TF-IDF word 1-2 + char_wb 3-5) + LogisticRegression(max_iter=1000)` | `0.9000` | `0.8961` | `0.9554 ± 0.0345` | `0.9832` | Pembanding |
-| `tfidf_multinomial_nb` | `TfidfVectorizer(word 1-2) + MultinomialNB()` | `0.8500` | `0.8290` | `0.8746 ± 0.0173` | `0.4309` | Baseline |
+| Model | Konfigurasi Pipeline | Accuracy (Test) | Macro-F1 (Test) | 5-Fold CV Accuracy (Train) | 5-Fold CV Macro-F1 (Train) | Latensi (ms/pesan) | Status |
+| --- | --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`tfidf_linear_svc`** | `FeatureUnion(TF-IDF word 1-2 + char_wb 3-5) + CalibratedClassifierCV(LinearSVC, cv=3)` | **0.9583** | **0.9599** | `0.9211 ± 0.0471` | `0.9203 ± 0.0477` | `7.2205` | **Terpilih** |
+| `tfidf_logreg` | `FeatureUnion(TF-IDF word 1-2 + char_wb 3-5) + LogisticRegression(max_iter=1000)` | `0.9375` | `0.9366` | `0.9105 ± 0.0459` | `0.9103 ± 0.0460` | `3.1445` | Pembanding |
+| `tfidf_multinomial_nb` | `TfidfVectorizer(word 1-2) + MultinomialNB()` | `0.8542` | `0.8526` | `0.8474 ± 0.0421` | `0.8403 ± 0.0421` | `1.2887` | Baseline |
 
-### Ringkasan Metrik Per Kelas — Model Terpilih (`tfidf_linear_svc`, `test_size = 40`)
+### Ringkasan Metrik Per Kelas — Model Terpilih (`tfidf_linear_svc`, `test_size = 48`)
 
 | Kelas Intent | Precision | Recall | F1-Score | Support |
 | --- | :---: | :---: | :---: | :---: |
-| `cek_harga` | `1.0000` | `1.0000` | `1.0000` | `8` |
-| `cek_stok` | `0.8889` | `1.0000` | `0.9412` | `8` |
-| `format_pesanan` | `0.8889` | `1.0000` | `0.9412` | `8` |
-| `lainnya` | `0.8750` | `0.8750` | `0.8750` | `8` |
-| `sapaan` | `1.0000` | `0.7500` | `0.8571` | `8` |
-| **Macro Avg** | **`0.9306`** | **`0.9250`** | **`0.9229`** | **`40`** |
+| `cek_harga` | `1.0000` | `1.0000` | `1.0000` | `10` |
+| `cek_stok` | `1.0000` | `0.9000` | `0.9474` | `10` |
+| `format_pesanan` | `0.9091` | `1.0000` | `0.9524` | `10` |
+| `lainnya` | `0.9000` | `0.9000` | `0.9000` | `10` |
+| `sapaan` | `1.0000` | `1.0000` | `1.0000` | `8` |
+| **Macro Avg** | **`0.9618`** | **`0.9600`** | **`0.9599`** | **`48`** |
 
-*(Catatan: Metrik di atas berasal dari data dummy sintetis tanpa PII dan bukan klaim akurasi produksi nyata; evaluasi perlu dijalankan ulang saat dataset final `DS-04` tersedia.)*
+> **Catatan Evaluasi & Larangan Perbandingan Langsung (`data-science/README.md` §6):**
+> - Angka evaluasi di atas **tidak boleh dibandingkan secara langsung** dengan baseline standalone Data Science (`data-science/evaluasi_intent.py`: **Accuracy `0.86`**, **Macro-F1 `0.86`**) karena prapemrosesan/deduplikasi teks (238 baris unik vs 250 baris mentah), pemisahan set uji (`48` vs `50` sampel), serta ekstraksi fitur dan algoritma yang digunakan berbeda.
+> - Metrik di atas berasal dari data dummy sintetis tanpa PII dan bukan klaim akurasi produksi maupun capaian bisnis nyata UMKM.
 
 ---
 
@@ -157,10 +158,10 @@ Seluruh angka berikut diambil langsung dari `artifacts/evaluation_report.json` (
 
 Model **`tfidf_linear_svc`** dipilih sebagai model aktif berdasarkan kriteria seleksi terukur (**Macro-F1 tertinggi**, dengan *tie-breaker* Accuracy lalu latensi terendah):
 
-1. **Macro-F1 dan Accuracy tertinggi pada test set identik:** `tfidf_linear_svc` meraih Macro-F1 **`0.9229`** dan Accuracy **`0.9250`**, mengungguli `tfidf_logreg` (`0.8961` / `0.9000`) dan `tfidf_multinomial_nb` (`0.8290` / `0.8500`), terutama pada pemisahan kelas `lainnya` (`F1 = 0.8750` vs `0.8000` pada LogReg dan `0.5455` pada MultinomialNB).
-2. **Tahan terhadap typo & pesan singkat:** Penggunaan `FeatureUnion` gabungan *word n-gram* `(1, 2)` dan *character n-gram* `char_wb (3, 5)` membantu menangani variasi ejaan dan singkatan pelanggan grosir.
+1. **Macro-F1 dan Accuracy tertinggi pada test set identik & validasi silang:** `tfidf_linear_svc` meraih Test Macro-F1 **`0.9599`** dan Test Accuracy **`0.9583`** (pada `48` sampel uji) serta 5-Fold CV tertinggi pada data latih (`Macro-F1 0.9203 ± 0.0477`, `Accuracy 0.9211 ± 0.0471`), mengungguli `tfidf_logreg` (Test `0.9366` / `0.9375`; CV Macro-F1 `0.9103 ± 0.0460`) dan `tfidf_multinomial_nb` (Test `0.8526` / `0.8542`; CV Macro-F1 `0.8403 ± 0.0421`), terutama pada pemisahan kelas `lainnya` (`F1 = 0.9000` vs `0.8421` pada LogReg dan `0.6250` pada MultinomialNB) serta `sapaan` (`F1 = 1.0000`).
+2. **Tahan terhadap typo & pesan singkat:** Penggunaan `FeatureUnion` gabungan *word n-gram* `(1, 2)` dan *character n-gram* `char_wb (3, 5)` bersama normalisasi typo (`assalamu'alaikum`, `hlo`, `hy`, `tlr`, `pesen`, `nggak`) membantu menangani variasi ejaan dan singkatan pelanggan grosir.
 3. **Skor probabilitas siap pakai untuk API:** Pembungkus `CalibratedClassifierCV(LinearSVC, cv=3)` menyediakan `predict_proba` sehingga endpoint `/ai/predict-intent` dapat mengembalikan `confidence` dan distribusi `scores` seluruh kelas secara konsisten.
-4. **Latensi sangat rendah:** Rata-rata **`2.4325 ms/pesan`** jauh di bawah ambang respons interaktif chat sehingga tidak menjadi hambatan performa pada layanan REST API. *Confusion matrix* tiap kandidat juga tersimpan lengkap di `artifacts/evaluation_report.json`.
+4. **Latensi tetap sangat rendah:** Rata-rata **`7.2205 ms/pesan`** jauh di bawah ambang respons interaktif chat sehingga tidak menjadi hambatan performa pada layanan REST API. *Confusion matrix* dan ringkasan 5-Fold CV tiap kandidat tersimpan lengkap di `artifacts/evaluation_report.json`.
 
 ---
 
