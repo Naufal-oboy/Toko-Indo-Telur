@@ -5,6 +5,7 @@ import cors from "cors";
 import { pool } from "./config/database.js";
 import productRoutes from "./routes/products.routes.js";
 import dashboardRoutes from "./routes/dashboard.routes.js";
+import chatbotRoutes from "./routes/chatbot.routes.js";
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -16,7 +17,9 @@ app.use(cors({
 app.use("/api/dashboard/restore", express.json({ limit: "10mb" }));
 app.use("/api/dashboard", express.json(), dashboardRoutes);
 app.use(express.json());
+app.use(express.urlencoded({ extended: false }));
 app.use("/api/products", productRoutes);
+app.use("/api/chatbot", chatbotRoutes);
 
 // Cek backend
 app.get("/api/health", (req, res) => {
