@@ -325,6 +325,7 @@ function signMetaPayload(rawText, appSecret) {
 
 const originalAiUrl = process.env.AI_SERVICE_URL;
 const originalAiTimeout = process.env.AI_SERVICE_TIMEOUT_MS;
+const originalOutboundTimeout = process.env.WHATSAPP_OUTBOUND_TIMEOUT_MS;
 const originalVerifyToken = process.env.WHATSAPP_VERIFY_TOKEN;
 const originalAppSecret = process.env.WHATSAPP_APP_SECRET;
 const originalAccessToken = process.env.WHATSAPP_ACCESS_TOKEN;
@@ -366,16 +367,18 @@ if (!useLiveAi) {
 process.env.WHATSAPP_VERIFY_TOKEN = testVerifyToken;
 process.env.WHATSAPP_APP_SECRET = testAppSecret;
 process.env.WHATSAPP_ACCESS_TOKEN = "";
+process.env.WHATSAPP_PHONE_NUMBER_ID = "";
 
 ({ pool } = await import("../src/config/database.js"));
 const {
   resetChatbotSettingsState,
   resetProcessedWebhookMessages,
-  sendMetaWhatsappTextReply,
+  setTestProviderEndpoints,
 } = await import("../src/services/chatbot.service.js");
 
 resetChatbotSettingsState(true);
 resetProcessedWebhookMessages();
+setTestProviderEndpoints();
 
 if (schemaCreated) {
   const { rows: [target] } = await pool.query("SELECT current_schema() AS name");
@@ -385,6 +388,7 @@ if (schemaCreated) {
     "002_dashboard.sql",
     "003_payment_workflow.sql",
     "004_fix_payment_state_constraint.sql",
+    "005_webhook_deliveries.sql",
   ]) {
     await pool.query(
       await readFile(new URL("../src/database/migrations/" + filename, import.meta.url), "utf8"),
@@ -774,32 +778,7 @@ try {
   assert.equal(metaEmptyTextRes.status, 400);
   console.log("OK: POST /api/chatbot/webhook Meta signature (503/401/200), dedup, status & unsupported type");
 
-  // 8. Twilio + Simulator + Unrecognized webhook payloads
-  const twilioRes = await request("POST", "/api/chatbot/webhook", {
-    MessageSid: "SM_TEST_001",
-    From: "whatsapp:+6280000000002",
-    Body: "halo",
-  });
-  assert.equal(twilioRes.status, 200);
-  assert.equal(twilioRes.body.data.provider, "twilio_whatsapp");
-  assert.equal(twilioRes.body.data.chatbot.intent, "sapaan");
-
-  const twilioDup = await request("POST", "/api/chatbot/webhook", {
-    MessageSid: "SM_TEST_001",
-    From: "whatsapp:+6280000000002",
-    Body: "halo",
-  });
-  assert.equal(twilioDup.status, 200);
-  assert.equal(twilioDup.body.data.duplicate, true);
-
-  const twilioStatus = await request("POST", "/api/chatbot/webhook", {
-    MessageSid: "SM_TEST_002",
-    MessageStatus: "delivered",
-  });
-  assert.equal(twilioStatus.status, 200);
-  assert.equal(twilioStatus.body.data.ignored, true);
-  assert.equal(twilioStatus.body.data.reason, "twilio_status_event");
-
+  // 8. Simulator & unrecognized webhook payloads
   const simWebhook = await request("POST", "/api/chatbot/webhook", {
     message: "mau pesan",
     sender_id: "sim-01",
@@ -813,9 +792,9 @@ try {
     unknown_field: "value",
   });
   assert.equal(unrecognizedWebhook.status, 400);
-  console.log("OK: Twilio + simulator + unrecognized webhook handling");
+  console.log("OK: Simulator & unrecognized webhook handling");
 
-  // 9. Backend emergency fallback when AI service is unreachable / error / timeout
+  // 9. Delivery reliability, retry, & outbox persistence (local mock Meta Graph API)
   if (!useLiveAi) {
     const err500Res = await request("POST", "/api/chatbot/respond", {
       message: "__error_500_test__",
@@ -845,54 +824,257 @@ try {
     assert.equal(downRes.status, 200);
     assert.equal(downRes.body.data.source, "backend_fallback");
     assert.equal(downRes.body.data.fallback_used, true);
+    process.env.AI_SERVICE_URL = mockAi.url;
     console.log("OK: Backend emergency fallback (HTTP 500, AI_TIMEOUT, AI_UNREACHABLE)");
 
-    // 10. Outbound WhatsApp Graph API error handling (local mock, no real WhatsApp message sent)
-    const mockWaServer = http.createServer((req, res) => {
+    // Local mock Meta Graph API server
+    let mockMetaSendCalls = 0;
+    const metaPhoneMode = new Map();
+
+    const mockProviderServer = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
       res.setHeader("Content-Type", "application/json");
-      if (req.url.includes("/fail-phone/")) {
-        res.writeHead(500);
-        res.end(JSON.stringify({ error: { message: "Graph API error" } }));
+
+      mockMetaSendCalls += 1;
+      const phoneIdMatch = /\/([^/]+)\/messages$/.exec(req.url);
+      const phoneId = phoneIdMatch?.[1] || "ok";
+      const mode = metaPhoneMode.get(phoneId) || phoneId;
+
+      if (mode === "timeout") {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      if (mode === "400" || mode === "401" || mode === "429" || mode === "500") {
+        const statusCode = Number(mode);
+        res.writeHead(statusCode);
+        res.end(JSON.stringify({ error: { message: `Meta error ${statusCode}` } }));
         return;
       }
       res.writeHead(200);
-      res.end(JSON.stringify({ messages: [{ id: "wamid.out.1" }] }));
+      res.end(JSON.stringify({
+        messaging_product: "whatsapp",
+        messages: [{ id: `wamid.out.${mockMetaSendCalls}` }],
+      }));
     });
-    await new Promise((resolve) => mockWaServer.listen(0, "127.0.0.1", resolve));
-    const mockWaUrl = `http://127.0.0.1:${mockWaServer.address().port}`;
+    await new Promise((resolve) => mockProviderServer.listen(0, "127.0.0.1", resolve));
+    const mockProviderUrl = `http://127.0.0.1:${mockProviderServer.address().port}`;
+    setTestProviderEndpoints({
+      metaGraphBaseUrl: mockProviderUrl,
+    });
+
     try {
       process.env.WHATSAPP_ACCESS_TOKEN = "test-wa-access-token";
-      process.env.WHATSAPP_PHONE_NUMBER_ID = "ok-phone";
-      const waOk = await sendMetaWhatsappTextReply({
-        to: "6280000000001",
-        text: "Halo!",
-        graphBaseUrl: mockWaUrl,
-      });
-      assert.equal(waOk.sent, true);
-      assert.equal(waOk.delivery_mode, "whatsapp_cloud_api");
-      assert.equal(waOk.http_status, 200);
 
-      process.env.WHATSAPP_PHONE_NUMBER_ID = "fail-phone";
-      const waFail = await sendMetaWhatsappTextReply({
-        to: "6280000000001",
-        text: "Halo!",
-        graphBaseUrl: mockWaUrl,
-      });
-      assert.equal(waFail.sent, false);
-      assert.equal(waFail.delivery_mode, "whatsapp_cloud_api");
-      assert.equal(waFail.http_status, 500);
-      assert.equal(waFail.reason, "whatsapp_api_error");
+      function buildSignedMeta(wamid, textBody = "halo") {
+        const raw = JSON.stringify({
+          object: "whatsapp_business_account",
+          entry: [{
+            changes: [{
+              value: {
+                messages: [{
+                  id: wamid,
+                  from: "6281111111111",
+                  type: "text",
+                  text: { body: textBody },
+                }],
+              },
+            }],
+          }],
+        });
+        return { raw, headers: { "X-Hub-Signature-256": signMetaPayload(raw, testAppSecret) } };
+      }
 
-      const waUnreachable = await sendMetaWhatsappTextReply({
-        to: "6280000000001",
-        text: "Halo!",
-        graphBaseUrl: "http://127.0.0.1:1",
+      // 9.1 Meta delivery success -> sent, outbound_message_id saved, recipient_ref cleared, not resent
+      process.env.WHATSAPP_PHONE_NUMBER_ID = "ok";
+      const msgOk = buildSignedMeta("wamid.dlv.ok");
+      const okRes = await request("POST", "/api/chatbot/webhook", undefined, {
+        rawText: msgOk.raw,
+        headers: msgOk.headers,
       });
-      assert.equal(waUnreachable.sent, false);
-      assert.equal(waUnreachable.reason, "EXTERNAL_UNREACHABLE");
-      console.log("OK: Outbound WhatsApp Cloud API success & error handling (local mock)");
+      assert.equal(okRes.status, 200);
+      assert.equal(okRes.body.data.delivery.sent, true);
+      assert.equal(okRes.body.data.delivery.status, "sent");
+      assert.ok(okRes.body.data.delivery.outbound_message_id);
+      assert.equal(okRes.body.data.delivery_record.delivery_status, "sent");
+      assert.equal(okRes.body.data.delivery_record.attempt_count, 1);
+
+      if (schemaCreated) {
+        const { rows: [rowOk] } = await pool.query(
+          "SELECT recipient_ref, outbound_message_id FROM webhook_deliveries WHERE external_message_id = 'wamid.dlv.ok'",
+        );
+        assert.equal(rowOk.recipient_ref, null);
+        assert.ok(rowOk.outbound_message_id);
+      }
+
+      const callsAfterOk = mockMetaSendCalls;
+      const aiCallsAfterOk = mockAiRespondCalls;
+      const okDup = await request("POST", "/api/chatbot/webhook", undefined, {
+        rawText: msgOk.raw,
+        headers: msgOk.headers,
+      });
+      assert.equal(okDup.status, 200);
+      assert.equal(okDup.body.data.duplicate, true);
+      assert.equal(okDup.body.data.reason, "already_sent");
+      assert.equal(mockMetaSendCalls, callsAfterOk);
+      assert.equal(mockAiRespondCalls, aiCallsAfterOk);
+
+      const retrySentDenied = await request(
+        "POST",
+        `/api/chatbot/deliveries/${okRes.body.data.delivery_record.id}/retry`,
+        {},
+      );
+      assert.equal(retrySentDenied.status, 409);
+
+      // 9.2 Meta HTTP 400 & 401 -> definitive failed, no auto-retry
+      for (const code of ["400", "401"]) {
+        process.env.WHATSAPP_PHONE_NUMBER_ID = code;
+        const msgDef = buildSignedMeta(`wamid.dlv.${code}`);
+        const defRes = await request("POST", "/api/chatbot/webhook", undefined, {
+          rawText: msgDef.raw,
+          headers: msgDef.headers,
+        });
+        assert.equal(defRes.status, 200);
+        assert.equal(defRes.body.data.delivery.sent, false);
+        assert.equal(defRes.body.data.delivery.status, "failed");
+        assert.equal(defRes.body.data.delivery.failure_kind, "definitive");
+        assert.equal(defRes.body.data.delivery_record.delivery_status, "failed");
+        assert.equal(defRes.body.data.delivery_record.last_http_status, Number(code));
+
+        const callsBeforeDup = mockMetaSendCalls;
+        const defDup = await request("POST", "/api/chatbot/webhook", undefined, {
+          rawText: msgDef.raw,
+          headers: msgDef.headers,
+        });
+        assert.equal(defDup.status, 200);
+        assert.equal(defDup.body.data.reason, "delivery_failed_definitively");
+        assert.equal(mockMetaSendCalls, callsBeforeDup);
+
+        const retryFailedDenied = await request(
+          "POST",
+          `/api/chatbot/deliveries/${defRes.body.data.delivery_record.id}/retry`,
+          {},
+        );
+        assert.equal(retryFailedDenied.status, 409);
+      }
+
+      // 9.3 Meta HTTP 429 & 500 -> temporary pending, retry reuses saved AI reply without calling AI again
+      for (const code of ["429", "500"]) {
+        process.env.WHATSAPP_PHONE_NUMBER_ID = code;
+        const msgTmp = buildSignedMeta(`wamid.dlv.${code}`);
+        const aiBeforeTmp = mockAiRespondCalls;
+        const tmpRes = await request("POST", "/api/chatbot/webhook", undefined, {
+          rawText: msgTmp.raw,
+          headers: msgTmp.headers,
+        });
+        assert.equal(tmpRes.status, 200);
+        assert.equal(tmpRes.body.data.delivery.sent, false);
+        assert.equal(tmpRes.body.data.delivery.status, "pending");
+        assert.equal(tmpRes.body.data.delivery.failure_kind, "temporary");
+        assert.equal(tmpRes.body.data.delivery_record.delivery_status, "pending");
+        assert.equal(tmpRes.body.data.delivery_record.has_reply_text, true);
+        assert.equal(mockAiRespondCalls, aiBeforeTmp + 1);
+
+        // Provider recovers -> webhook retry must NOT call AI again and must succeed
+        process.env.WHATSAPP_PHONE_NUMBER_ID = "ok";
+        const retryRes = await request("POST", "/api/chatbot/webhook", undefined, {
+          rawText: msgTmp.raw,
+          headers: msgTmp.headers,
+        });
+        assert.equal(retryRes.status, 200);
+        assert.equal(retryRes.body.data.retried, true);
+        assert.equal(retryRes.body.data.ai_reused, true);
+        assert.equal(retryRes.body.data.delivery.sent, true);
+        assert.equal(retryRes.body.data.delivery_record.delivery_status, "sent");
+        assert.equal(retryRes.body.data.delivery_record.attempt_count, 2);
+        assert.equal(mockAiRespondCalls, aiBeforeTmp + 1);
+      }
+
+      // 9.4 Meta provider unreachable -> pending, controlled retry endpoint succeeds without AI call
+      setTestProviderEndpoints({ metaGraphBaseUrl: "http://127.0.0.1:1" });
+      const msgUnreach = buildSignedMeta("wamid.dlv.unreach");
+      const aiBeforeUnreach = mockAiRespondCalls;
+      const unreachRes = await request("POST", "/api/chatbot/webhook", undefined, {
+        rawText: msgUnreach.raw,
+        headers: msgUnreach.headers,
+      });
+      assert.equal(unreachRes.status, 200);
+      assert.equal(unreachRes.body.data.delivery.sent, false);
+      assert.equal(unreachRes.body.data.delivery.status, "pending");
+      assert.equal(unreachRes.body.data.delivery.reason, "EXTERNAL_UNREACHABLE");
+      const unreachDeliveryId = unreachRes.body.data.delivery_record.id;
+
+      setTestProviderEndpoints({
+        metaGraphBaseUrl: mockProviderUrl,
+      });
+      process.env.WHATSAPP_PHONE_NUMBER_ID = "ok";
+      const controlledRetryRes = await request(
+        "POST",
+        `/api/chatbot/deliveries/${unreachDeliveryId}/retry`,
+        {},
+      );
+      assert.equal(controlledRetryRes.status, 200);
+      assert.equal(controlledRetryRes.body.data.delivery.sent, true);
+      assert.equal(controlledRetryRes.body.data.delivery_record.delivery_status, "sent");
+      assert.equal(controlledRetryRes.body.data.delivery_record.attempt_count, 2);
+      assert.equal(mockAiRespondCalls, aiBeforeUnreach + 1);
+
+      // 9.5 Meta timeout -> status 'unknown', NO auto-retry on duplicate webhook or unconfirmed retry
+      process.env.WHATSAPP_OUTBOUND_TIMEOUT_MS = "50";
+      process.env.WHATSAPP_PHONE_NUMBER_ID = "timeout";
+      const msgTimeout = buildSignedMeta("wamid.dlv.timeout");
+      const timeoutDlvRes = await request("POST", "/api/chatbot/webhook", undefined, {
+        rawText: msgTimeout.raw,
+        headers: msgTimeout.headers,
+      });
+      assert.equal(timeoutDlvRes.status, 200);
+      assert.equal(timeoutDlvRes.body.data.delivery.sent, false);
+      assert.equal(timeoutDlvRes.body.data.delivery.status, "unknown");
+      assert.equal(timeoutDlvRes.body.data.delivery_record.delivery_status, "unknown");
+      assert.equal(timeoutDlvRes.body.data.delivery_record.last_error_code, "EXTERNAL_TIMEOUT");
+
+      process.env.WHATSAPP_OUTBOUND_TIMEOUT_MS = "10000";
+      process.env.WHATSAPP_PHONE_NUMBER_ID = "ok";
+      const callsBeforeTimeoutDup = mockMetaSendCalls;
+      const timeoutDup = await request("POST", "/api/chatbot/webhook", undefined, {
+        rawText: msgTimeout.raw,
+        headers: msgTimeout.headers,
+      });
+      assert.equal(timeoutDup.status, 200);
+      assert.equal(timeoutDup.body.data.reason, "delivery_status_unknown");
+      assert.equal(mockMetaSendCalls, callsBeforeTimeoutDup);
+
+      const unknownRetryBlocked = await request(
+        "POST",
+        `/api/chatbot/deliveries/${timeoutDlvRes.body.data.delivery_record.id}/retry`,
+        {},
+      );
+      assert.equal(unknownRetryBlocked.status, 409);
+
+      // 9.6 Persistence across simulated restart (clear in-memory state, inspect PostgreSQL via API)
+      resetProcessedWebhookMessages();
+      const deliveriesList = await request("GET", "/api/chatbot/deliveries?status=unknown");
+      assert.equal(deliveriesList.status, 200);
+      assert.ok(deliveriesList.body.data.some((d) => d.external_message_id === "wamid.dlv.timeout"));
+      assert.ok(!deliveriesList.text.includes("6281111111111"));
+
+      const detailRes = await request(
+        "GET",
+        `/api/chatbot/deliveries/${timeoutDlvRes.body.data.delivery_record.id}`,
+      );
+      assert.equal(detailRes.status, 200);
+      assert.equal(detailRes.body.data.delivery_status, "unknown");
+
+      if (schemaCreated) {
+        const { rows: [dupCount] } = await pool.query(
+          "SELECT COUNT(*)::int AS count FROM webhook_deliveries WHERE external_message_id = 'wamid.dlv.500'",
+        );
+        assert.equal(dupCount.count, 1);
+      }
+
+      console.log("OK: Delivery reliability (200/400/401/429/500/timeout/unreachable), retry, unknown guard & persistence");
     } finally {
-      await new Promise((resolve) => mockWaServer.close(resolve));
+      setTestProviderEndpoints();
+      await new Promise((resolve) => mockProviderServer.close(resolve));
     }
   }
 
@@ -903,6 +1085,9 @@ try {
 
   if (originalAiTimeout === undefined) delete process.env.AI_SERVICE_TIMEOUT_MS;
   else process.env.AI_SERVICE_TIMEOUT_MS = originalAiTimeout;
+
+  if (originalOutboundTimeout === undefined) delete process.env.WHATSAPP_OUTBOUND_TIMEOUT_MS;
+  else process.env.WHATSAPP_OUTBOUND_TIMEOUT_MS = originalOutboundTimeout;
 
   if (originalVerifyToken === undefined) delete process.env.WHATSAPP_VERIFY_TOKEN;
   else process.env.WHATSAPP_VERIFY_TOKEN = originalVerifyToken;

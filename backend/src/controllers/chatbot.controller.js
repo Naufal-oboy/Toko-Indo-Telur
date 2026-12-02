@@ -1,19 +1,40 @@
 import {
+  beginOrInspectWebhookDelivery,
   checkAiServiceHealth,
   claimWebhookMessage,
   completeWebhookMessage,
+  dispatchWhatsappReply,
   getAiServiceConfig,
   getChatbotSettingsState,
+  getWebhookDeliveryById,
   getWhatsappConfig,
+  isProviderOutboundConfigured,
+  listWebhookDeliveries,
+  markWebhookProcessingFailed,
   parseIncomingWebhookPayload,
+  recordWebhookDeliveryAttempt,
   releaseWebhookMessage,
   requestChatbotRespond,
   requestPredictIntent,
-  sendMetaWhatsappTextReply,
+  retryWebhookDeliveryById,
+  sanitizeWebhookDeliveryRecord,
+  saveWebhookAiResult,
   setChatbotSettingsState,
   timingSafeStringEqual,
   verifyMetaWebhookSignature,
 } from "../services/chatbot.service.js";
+
+const VALID_DELIVERY_STATUSES = new Set([
+  "pending",
+  "processing",
+  "sent",
+  "failed",
+  "unknown",
+]);
+
+function isValidDeliveryId(value) {
+  return typeof value === "string" && /^[1-9]\d{0,17}$/.test(value);
+}
 
 function validateNonEmptyMessage(rawMessage) {
   if (typeof rawMessage !== "string") {
@@ -281,13 +302,13 @@ export async function receiveWhatsappWebhook(req, res) {
     });
   }
 
-  const signatureHeader = req.get("x-hub-signature-256");
+  const waConfig = getWhatsappConfig();
+  const metaSigHeader = req.get("x-hub-signature-256");
   const isMetaWebhook = body.object === "whatsapp_business_account";
-  if (isMetaWebhook || signatureHeader !== undefined) {
-    const waConfig = getWhatsappConfig();
+  if (isMetaWebhook || metaSigHeader !== undefined) {
     const sigCheck = verifyMetaWebhookSignature({
       rawBody: req.rawBody,
-      signatureHeader,
+      signatureHeader: metaSigHeader,
       appSecret: waConfig.appSecret,
     });
     if (!sigCheck.ok) {
@@ -326,27 +347,80 @@ export async function receiveWhatsappWebhook(req, res) {
     });
   }
 
-  const claim = claimWebhookMessage(parsed.provider, parsed.messageId);
-  if (claim.duplicate) {
+  let dbAvailable = true;
+  let claimResult;
+  try {
+    claimResult = await beginOrInspectWebhookDelivery({
+      provider: parsed.provider,
+      externalMessageId: parsed.messageId,
+      channel: parsed.channel,
+      senderId: parsed.senderId,
+    });
+  } catch (dbError) {
+    dbAvailable = false;
+    console.warn(
+      "Persistent webhook delivery tracking unavailable; falling back to in-memory dedup:",
+      dbError.code || dbError.message,
+    );
+    const fallbackClaim = claimWebhookMessage(parsed.provider, parsed.messageId);
+    if (fallbackClaim.duplicate) {
+      claimResult = { action: "ignore", reason: "duplicate_message", record: null };
+    } else {
+      claimResult = { action: "process_ai", untracked: true, record: null };
+    }
+  }
+
+  if (claimResult.action === "ignore") {
     return res.status(200).json({
       success: true,
-      message: "Pesan webhook duplikat diabaikan",
+      message: "Pesan webhook duplikat tidak diproses ulang",
       data: {
         ignored: true,
         duplicate: true,
-        reason: "duplicate_message",
+        reason: claimResult.reason,
         provider: parsed.provider,
         message_id: parsed.messageId,
+        delivery: claimResult.delivery ?? null,
+        delivery_record: sanitizeWebhookDeliveryRecord(claimResult.record),
       },
     });
   }
 
+  if (claimResult.action === "retry_delivery") {
+    const existingRecord = claimResult.record;
+    const delivery = await dispatchWhatsappReply({
+      provider: parsed.provider,
+      to: parsed.senderId,
+      text: existingRecord.reply_text,
+    });
+    const updatedRecord = await recordWebhookDeliveryAttempt({
+      deliveryId: existingRecord.id,
+      deliveryResult: delivery,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: delivery.sent
+        ? "Pengiriman ulang balasan webhook berhasil"
+        : "Pengiriman ulang balasan webhook belum berhasil",
+      data: {
+        provider: parsed.provider,
+        message_id: parsed.messageId,
+        retried: true,
+        ai_reused: true,
+        delivery,
+        delivery_record: sanitizeWebhookDeliveryRecord(updatedRecord),
+        chatbot: {
+          intent: existingRecord.detected_intent,
+          source: existingRecord.ai_source,
+          reply: existingRecord.reply_text,
+        },
+      },
+    });
+  }
+
+  const trackedDeliveryId = claimResult.record?.id || null;
   let chatbotResult;
-  let delivery = {
-    sent: false,
-    delivery_mode: "simulator",
-    reason: "simulator_channel",
-  };
 
   try {
     chatbotResult = await requestChatbotRespond({
@@ -360,34 +434,191 @@ export async function receiveWhatsappWebhook(req, res) {
     });
 
     if (chatbotResult.errorMessage) {
-      releaseWebhookMessage(parsed.provider, parsed.messageId);
+      if (trackedDeliveryId) {
+        await markWebhookProcessingFailed({
+          deliveryId: trackedDeliveryId,
+          errorCode: `ai_http_${chatbotResult.status}`,
+          errorMessage: chatbotResult.errorMessage,
+        });
+      } else if (!dbAvailable) {
+        releaseWebhookMessage(parsed.provider, parsed.messageId);
+      }
       return res.status(chatbotResult.status).json({
         success: false,
         message: chatbotResult.errorMessage,
       });
     }
 
-    if (parsed.provider === "meta_whatsapp") {
-      delivery = await sendMetaWhatsappTextReply({
-        to: parsed.senderId,
-        text: chatbotResult.data.reply,
+    let deliveryRecord = null;
+    if (trackedDeliveryId) {
+      deliveryRecord = await saveWebhookAiResult({
+        deliveryId: trackedDeliveryId,
+        provider: parsed.provider,
+        detectedIntent: chatbotResult.data.intent,
+        aiSource: chatbotResult.data.source,
+        replyText: chatbotResult.data.reply,
       });
     }
 
-    completeWebhookMessage(parsed.provider, parsed.messageId);
+    const outboundConfigured = isProviderOutboundConfigured(parsed.provider);
+    const delivery = await dispatchWhatsappReply({
+      provider: parsed.provider,
+      to: parsed.senderId,
+      text: chatbotResult.data.reply,
+    });
+
+    if (trackedDeliveryId && outboundConfigured) {
+      deliveryRecord = await recordWebhookDeliveryAttempt({
+        deliveryId: trackedDeliveryId,
+        deliveryResult: delivery,
+      });
+    }
+
+    if (!dbAvailable && (delivery.sent || !outboundConfigured)) {
+      completeWebhookMessage(parsed.provider, parsed.messageId);
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: delivery.sent
+        ? "Pesan webhook diproses dan balasan terkirim ke provider"
+        : outboundConfigured
+          ? "Pesan webhook diproses, namun pengiriman balasan ke provider belum berhasil"
+          : "Pesan webhook berhasil diproses dalam mode simulator",
+      data: {
+        provider: parsed.provider,
+        message_id: parsed.messageId,
+        delivery,
+        delivery_record: sanitizeWebhookDeliveryRecord(deliveryRecord),
+        chatbot: chatbotResult.data,
+      },
+    });
   } catch (err) {
-    releaseWebhookMessage(parsed.provider, parsed.messageId);
+    if (trackedDeliveryId) {
+      await markWebhookProcessingFailed({
+        deliveryId: trackedDeliveryId,
+        errorCode: err.code || "webhook_processing_error",
+        errorMessage: err.message,
+      }).catch(() => {});
+    } else if (!dbAvailable) {
+      releaseWebhookMessage(parsed.provider, parsed.messageId);
+    }
     throw err;
+  }
+}
+
+export async function getChatbotDeliveries(req, res) {
+  const status = typeof req.query.status === "string" && req.query.status.trim()
+    ? req.query.status.trim()
+    : undefined;
+
+  if (status && !VALID_DELIVERY_STATUSES.has(status)) {
+    return res.status(400).json({
+      success: false,
+      message: "Parameter status tidak valid. Gunakan pending, processing, sent, failed, atau unknown.",
+    });
+  }
+
+  const rawLimit = req.query.limit;
+  let limit = 50;
+  if (rawLimit !== undefined) {
+    const parsedLimit = Number(rawLimit);
+    if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 200) {
+      return res.status(400).json({
+        success: false,
+        message: "Parameter limit harus berupa bilangan bulat antara 1 dan 200.",
+      });
+    }
+    limit = parsedLimit;
+  }
+
+  const deliveries = await listWebhookDeliveries({ status, limit });
+  return res.status(200).json({
+    success: true,
+    message: "Daftar delivery webhook berhasil diambil",
+    data: deliveries,
+  });
+}
+
+export async function getChatbotDeliveryDetail(req, res) {
+  const { id } = req.params;
+  if (!isValidDeliveryId(id)) {
+    return res.status(400).json({
+      success: false,
+      message: "ID delivery tidak valid.",
+    });
+  }
+
+  const record = await getWebhookDeliveryById(id);
+  if (!record) {
+    return res.status(404).json({
+      success: false,
+      message: "Data delivery webhook tidak ditemukan.",
+    });
   }
 
   return res.status(200).json({
     success: true,
-    message: "Pesan webhook berhasil diproses",
+    message: "Detail delivery webhook berhasil diambil",
+    data: record,
+  });
+}
+
+export async function retryChatbotDelivery(req, res) {
+  const { id } = req.params;
+  if (!isValidDeliveryId(id)) {
+    return res.status(400).json({
+      success: false,
+      message: "ID delivery tidak valid.",
+    });
+  }
+
+  const body = req.body ?? {};
+  if (typeof body !== "object" || Array.isArray(body)) {
+    return res.status(400).json({
+      success: false,
+      message: "Body request harus berupa objek JSON.",
+    });
+  }
+
+  if (
+    body.confirm_unknown_retry !== undefined
+    && typeof body.confirm_unknown_retry !== "boolean"
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: "confirm_unknown_retry wajib berupa boolean.",
+    });
+  }
+
+  if (body.force_retry !== undefined && typeof body.force_retry !== "boolean") {
+    return res.status(400).json({
+      success: false,
+      message: "force_retry wajib berupa boolean.",
+    });
+  }
+
+  const result = await retryWebhookDeliveryById({
+    id,
+    confirmUnknownRetry: Boolean(body.confirm_unknown_retry),
+    forceRetry: Boolean(body.force_retry),
+  });
+
+  if (result.error) {
+    return res.status(result.status).json({
+      success: false,
+      message: result.error,
+    });
+  }
+
+  return res.status(200).json({
+    success: true,
+    message: result.delivery.sent
+      ? "Retry delivery webhook berhasil dikirim"
+      : "Retry delivery webhook diproses namun belum berhasil",
     data: {
-      provider: parsed.provider,
-      message_id: parsed.messageId,
-      delivery,
-      chatbot: chatbotResult.data,
+      delivery: result.delivery,
+      delivery_record: result.record,
     },
   });
 }

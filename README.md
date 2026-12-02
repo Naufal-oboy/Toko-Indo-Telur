@@ -10,7 +10,7 @@ Sistem Nota Digital & Chatbot Toko Indo Telur adalah aplikasi kasir berbasis web
 > - Proyek ini adalah implementasi MVP untuk demonstrasi dan validasi, **belum untuk lingkungan produksi**. **AI Service** sudah dideploy publik di Hugging Face Spaces (`https://winsencoded-toko-indo-telur-ai.hf.space`), sedangkan **Frontend & Backend Express masih berjalan lokal dan belum memiliki URL deployment publik**.
 > - **Offline:** Saat ini baru memiliki **antrean transaksi berbasis `localStorage`** pada browser saat server terputus, **bukan sistem offline-first penuh** (katalog, pelanggan, dan stok tidak berjalan offline penuh).
 > - **Integrasi AI:** Menggunakan **Google Gemini API** (`gemini-3.5-flash-lite`) dengan *factuality guard* dan *fallback* aturan sederhana berbasis kata kunci.
-> - **WhatsApp:** Backend Express (`/api/chatbot/webhook`) sudah menyediakan gateway webhook Meta WhatsApp Cloud API (verifikasi token, validasi HMAC SHA-256 `X-Hub-Signature-256`, deduplikasi pesan, dan penanganan status/tipe tak didukung), Twilio Sandbox, serta mode simulator, dan telah diuji terhadap mock maupun AI Service publik. Namun, **pengiriman pesan WhatsApp live ke nomor uji nyata belum terverifikasi** karena kredensial Meta/Twilio live belum dijalankan.
+> - **WhatsApp:** Backend Express (`/api/chatbot/webhook`) menyediakan gateway webhook **Meta WhatsApp Cloud API** (`X-Hub-Signature-256`) dengan pengiriman outbound Meta Graph API, outbox persisten PostgreSQL (`webhook_deliveries`), klasifikasi status pengiriman (`pending`, `processing`, `sent`, `failed`, `unknown`), retry tanpa memanggil ulang AI, serta mode simulator cadangan. Seluruh alur teruji terhadap mock Meta Graph API dan AI Service publik, namun **pengiriman pesan WhatsApp live ke nomor uji nyata belum dijalankan**.
 > - **Cetak Nota:** Menggunakan fungsi browser `window.print()` dengan layout struk 58 mm (`@media print`). **Pengujian pada printer fisik Bluetooth Iware ZJ-5809 belum diverifikasi** secara langsung.
 > - **Berbagi Nota:** Menggunakan **Web Share API (`navigator.share`)** dengan *fallback* salin teks ke *clipboard* atau unduh file teks `.txt`, **bukan ekspor PDF atau gambar**.
 
@@ -20,11 +20,11 @@ Sistem Nota Digital & Chatbot Toko Indo Telur adalah aplikasi kasir berbasis web
 | --- | --- | --- |
 | **Implemented** | API Produk (`/api/products`) | CRUD produk lengkap dengan validasi SKU, nama, harga non-negatif (`GET`, `POST`, `PUT`, `DELETE`). |
 | **Implemented** | API Dashboard (`/api/dashboard`) | Endpoint agregat snapshot data toko (`GET /`), CRUD pelanggan (`POST /customers`), CRUD produk dashboard dengan pengelolaan stok (`POST`, `PUT`, `DELETE /products`), pembuatan nota (`POST /receipts`), edit nota draft (`PUT /receipts/:number/draft`), pembaruan status pemenuhan (`PATCH /receipts/:number/status`), pencatatan pembayaran (`PATCH /receipts/:number/payment`), serta backup & restore (`POST /backup`, `POST /restore`). |
-| **Implemented** | Database & Migration PostgreSQL | Migration `001_initial_schema.sql` (5 tabel inti), `002_dashboard.sql` (`customers`, `dashboard_settings`, sequence invoice), `003_payment_workflow.sql` (status/metode pembayaran serta `paid_at`), dan `004_fix_payment_state_constraint.sql` (memastikan status `paid`/`partial` wajib memiliki metode pembayaran non-null). Constraint stok, trigger audit movement, dan idempotency teruji. |
+| **Implemented** | Database & Migration PostgreSQL | Migration `001_initial_schema.sql` (5 tabel inti), `002_dashboard.sql` (`customers`, `dashboard_settings`, sequence invoice), `003_payment_workflow.sql` (status/metode pembayaran serta `paid_at`), `004_fix_payment_state_constraint.sql` (konsistensi status `paid`/`partial`), dan `005_webhook_deliveries.sql` (outbox & idempotensi delivery webhook WhatsApp). Constraint stok, trigger audit movement, dan idempotency teruji. |
 | **Implemented** | Frontend Dashboard Kasir | Antarmuka React 19 + Vite: pembuatan nota 3-langkah (pelanggan, barang, simpan), riwayat nota terfilter, ekspor CSV, manajemen produk dan pelanggan, serta antarmuka backup/restore JSON. Antarmuka pembayaran di frontend belum dihubungkan ke `PATCH /api/dashboard/receipts/:number/payment`. |
 | **Implemented** | Ekspor Riwayat CSV | Mengunduh file `.csv` riwayat nota langsung dari browser. |
 | **Implemented** | AI Intent Classification & Product Matcher | Layanan FastAPI (publik di `https://winsencoded-toko-indo-telur-ai.hf.space`): klasifikasi 5 kelas intent (`sapaan`, `format_pesanan`, `cek_stok`, `cek_harga`, `lainnya`) dengan model `tfidf_linear_svc` hasil retraining dataset handoff Data Science (`Accuracy 0.9583`, `Macro-F1 0.9599` pada 48 sampel uji terdeduplikasi; data dummy sintetis, bukan performa produksi), pencocokan produk toleran typo via RapidFuzz, dan saran balasan Gemini dengan *factuality guard*. |
-| **Partially Implemented** | Integrasi Chatbot Backend & Webhook WhatsApp (`/api/chatbot/*`) | Express terhubung ke AI Service publik, membaca katalog aktif PostgreSQL secara *read-only* (`BR-08`), mendukung toggle `auto_reply_stock_enabled`, validasi signature Meta `X-Hub-Signature-256`, deduplikasi pesan webhook, serta fallback darurat backend. Teruji dengan mock AI dan `--live` ke AI Service publik; pengiriman pesan live ke nomor WhatsApp nyata belum diuji, dan `/api/chatbot/settings` saat ini masih in-memory serta belum berautentikasi. |
+| **Partially Implemented** | Integrasi Chatbot Backend & Webhook WhatsApp (`/api/chatbot/*`) | Express terhubung ke AI Service publik, membaca katalog aktif PostgreSQL secara *read-only* (`BR-08`), memvalidasi signature Meta (`X-Hub-Signature-256`), melacak status pengiriman (`pending`, `processing`, `sent`, `failed`, `unknown`) di PostgreSQL `webhook_deliveries`, mendukung retry menggunakan balasan tersimpan tanpa memanggil ulang AI, serta menyediakan outbound Meta Graph API. Teruji dengan mock AI/Meta dan `--live` ke AI Service publik; pengiriman live ke nomor WhatsApp nyata belum diuji, `/api/chatbot/settings` masih in-memory, dan rute admin chatbot belum berautentikasi. |
 | **Partially Implemented** | Mode Offline & Sinkronisasi | Tersedia antrean nota lokal di browser (`indo-telur-receipt-queue-v1` di `localStorage`) saat request gagal; nota dapat disinkronkan manual saat online kembali. Belum mendukung penyimpanan master data offline penuh. |
 | **Partially Implemented** | Berbagi Nota Digital | Berbagi teks nota via Web Share API atau clipboard/TXT. Ekspor format PDF atau gambar belum tersedia. |
 | **Needs Testing** | Cetak Struk 58 mm | CSS print layout 58 mm tersedia; uji fisik printer Bluetooth Iware ZJ-5809 belum terverifikasi. |
@@ -37,7 +37,7 @@ Sistem Nota Digital & Chatbot Toko Indo Telur adalah aplikasi kasir berbasis web
 | --- | --- | --- |
 | Frontend | React 19, Vite | UI kasir responsif, routing internal (`/produk`, `/nota-baru`, `/katalog-api`), CSS modular. |
 | Backend | Node.js, Express 5, `pg` | REST API produk, dashboard, PostgreSQL connection pool, script migrasi & pengujian. |
-| Database | PostgreSQL | Relasi 7 tabel, trigger audit stok atomik, sequence invoice `dashboard_invoice_seq`. |
+| Database | PostgreSQL | Relasi 8 tabel, trigger audit stok atomik, sequence invoice `dashboard_invoice_seq`, outbox `webhook_deliveries`. |
 | AI Service | Python 3.11+, FastAPI, scikit-learn | REST API port 8000, model intent classifier, RapidFuzz matcher, Pydantic v2 schemas. |
 | Generative AI | Google Gemini API (`google-genai`) | Model default `gemini-3.5-flash-lite` dengan *factuality guard* & *rate limiting*. |
 | Data Science | Python 3 | Dataset intent dummy 250 baris, evaluasi baseline TF-IDF + Naive Bayes tanpa library luar. |
@@ -58,9 +58,9 @@ Sistem Nota Digital & Chatbot Toko Indo Telur adalah aplikasi kasir berbasis web
 │   ├── src/
 │   │   ├── config/         # Konfigurasi pool PostgreSQL
 │   │   ├── controllers/    # Controller produk & chatbot
-│   │   ├── database/       # File migrasi SQL (001_initial_schema hingga 004_fix_payment_state_constraint)
+│   │   ├── database/       # File migrasi SQL (001_initial_schema hingga 005_webhook_deliveries)
 │   │   ├── routes/         # Router Express (products, dashboard, chatbot)
-│   │   ├── services/       # Service chatbot (AI client, read-only catalog, webhook Meta/Twilio)
+│   │   ├── services/       # Service chatbot (AI client, read-only catalog, webhook Meta)
 │   │   └── server.js       # Entry point Express backend (port 3000)
 │   └── package.json        # Dependensi dan script backend
 ├── data-science/           # Eksperimen data dummy & baseline evaluasi
@@ -152,7 +152,7 @@ Pilihan di bawah mengikuti Project Plan; komponen yang belum diputuskan **tidak 
 | Database online | PostgreSQL + `pg` untuk produk, stok, transaksi, dan sinkronisasi | Skema initial dan migration `001`–`004` sudah diterapkan |
 | Penyimpanan offline | `localStorage` browser (`indo-telur-receipt-queue-v1`) dan berkas cadangan JSON v2 | Antrean transaksi offline tersedia; offline-first katalog penuh belum diimplementasikan |
 | Deployment | Hosting publik untuk web dan API | AI Service publik di `https://winsencoded-toko-indo-telur-ai.hf.space`; frontend & backend masih lokal |
-| Integrasi chat | WhatsApp nomor uji/sandbox & simulator | Webhook Express (`/api/chatbot/webhook`) tersedia untuk Meta Cloud API (`X-Hub-Signature-256`) & Twilio; live nomor uji belum diuji |
+| Integrasi chat | WhatsApp nomor uji & simulator | Webhook Express (`/api/chatbot/webhook`) memvalidasi Meta (`X-Hub-Signature-256`), melacak delivery di PostgreSQL, serta mendukung outbound Meta Graph API; live nomor uji belum diuji |
 | Printer | Iware ZJ-5809, kertas 58 mm | Kompatibilitas web–Bluetooth perlu diuji |
 
 ### Rancangan arsitektur
@@ -201,7 +201,7 @@ Jalankan perintah berikut dari folder `backend/`:
 ```powershell
 cd backend
 npm.cmd install
-npm.cmd run migrate       # Menjalankan migrasi 001 hingga 004 secara idempoten
+npm.cmd run migrate       # Menjalankan migrasi 001 hingga 005 secara idempoten
 npm.cmd run db:verify     # Memverifikasi integritas tabel & constraint (rollback aman)
 npm.cmd run dev           # Menjalankan backend di http://localhost:3000
 ```
@@ -250,7 +250,7 @@ Pengujian yang sudah dapat dijalankan dan diverifikasi di repository ini:
    cd backend
    npm.cmd run db:verify
    ```
-   *Memverifikasi 7 tabel aplikasi (`customers`, `dashboard_settings`, `products`, `transactions`, `transaction_items`, `stock_movements`, `sync_records`), sequence `dashboard_invoice_seq`, foreign key, validasi harga/stok non-negatif, pencegahan stok minus pada penjualan, constraint status pembayaran, serta trigger audit movement (data uji selalu di-rollback).*
+   *Memverifikasi 8 tabel aplikasi (`customers`, `dashboard_settings`, `products`, `transactions`, `transaction_items`, `stock_movements`, `sync_records`, `webhook_deliveries`), sequence `dashboard_invoice_seq`, foreign key, validasi harga/stok non-negatif, pencegahan stok minus pada penjualan, constraint status pembayaran, constraint unik & status `webhook_deliveries`, serta trigger audit movement (data uji selalu di-rollback).*
 
 2. **Integration Test Product API (`backend/`):**
    ```powershell
@@ -266,13 +266,13 @@ Pengujian yang sudah dapat dijalankan dan diverifikasi di repository ini:
    ```
    *Menguji skema terisolasi untuk pembuatan pelanggan, produk dashboard, stok atomik, idempotensi nota draft/ready, status delivered, pembayaran cash/transfer, sinkronisasi, dan backup/restore.*
 
-4. **Integration Test Chatbot & Webhook Security (`backend/`):**
+4. **Integration Test Chatbot, Delivery Retry & Webhook Security (`backend/`):**
    ```powershell
    cd backend
    npm.cmd run test:chatbot
    node scripts/test-chatbot-api.js --live
    ```
-   *`test:chatbot` menguji endpoint `/api/chatbot/*` dengan mock AI server dan skema PostgreSQL terisolasi (read-only catalog `BR-08`, validasi input, toggle `auto_reply_stock_enabled`, fallback darurat backend, verifikasi `GET /webhook`, validasi signature Meta `X-Hub-Signature-256`, deduplikasi pesan, event status/tipe tak didukung, Twilio, dan simulator). `--live` menjalankan skenario yang sama terhadap AI Service publik di Hugging Face Spaces.*
+   *`test:chatbot` menguji endpoint `/api/chatbot/*` dengan mock AI server, mock Meta Graph API, dan skema PostgreSQL terisolasi (read-only catalog `BR-08`, validasi input, toggle `auto_reply_stock_enabled`, fallback darurat backend, verifikasi `GET /webhook`, validasi signature Meta `X-Hub-Signature-256`, status delivery `200/400/401/429/500/timeout/unreachable`, retry tanpa memanggil ulang AI, perlindungan anti-retry pada status `sent` & `unknown`, serta persistensi outbox `webhook_deliveries`). `--live` menjalankan integrasi terhadap AI Service publik di Hugging Face Spaces bersama skema PostgreSQL terisolasi serta validasi signature Meta.*
 
 5. **Linting & Build Frontend (`frontend/`):**
    ```powershell
@@ -325,8 +325,11 @@ Pengujian yang sudah dapat dijalankan dan diverifikasi di repository ini:
 | `PUT` | `/api/chatbot/settings` | Mengubah toggle jawaban stok otomatis (`auto_reply_stock_enabled`) |
 | `POST` | `/api/chatbot/predict-intent` | Validasi pesan dan meneruskan prediksi intent ke AI Service |
 | `POST` | `/api/chatbot/respond` | Membaca produk aktif PostgreSQL secara *read-only*, memanggil AI Service, dan menyediakan fallback darurat backend |
+| `GET` | `/api/chatbot/deliveries` | Memeriksa daftar status pengiriman balasan webhook (`pending`, `processing`, `sent`, `failed`, `unknown`) tanpa nomor HP mentah |
+| `GET` | `/api/chatbot/deliveries/:id` | Detail status delivery webhook dan jumlah percobaan (`attempt_count`) |
+| `POST` | `/api/chatbot/deliveries/:id/retry` | Retry terkontrol memakai balasan tersimpan tanpa memanggil AI ulang; menolak `sent` dan butuh konfirmasi untuk `unknown` |
 | `GET` | `/api/chatbot/webhook` | Verifikasi webhook Meta WhatsApp Cloud API (`hub.verify_token` & `hub.challenge`) |
-| `POST` | `/api/chatbot/webhook` | Menerima payload webhook Meta (dengan validasi `X-Hub-Signature-256` & deduplikasi), Twilio, atau simulator |
+| `POST` | `/api/chatbot/webhook` | Menerima payload webhook Meta (`X-Hub-Signature-256`) atau simulator dengan pelacakan outbox PostgreSQL & outbound Meta Graph API |
 
 ### AI Service FastAPI (Port 8000 / Publik: `https://winsencoded-toko-indo-telur-ai.hf.space`)
 
@@ -357,7 +360,7 @@ Pengujian yang sudah dapat dijalankan dan diverifikasi di repository ini:
 ## Roadmap Pengembangan Berikutnya
 
 1. **Pengujian Fisik Printer Thermal:** Verifikasi koneksi Bluetooth dan hasil cetakan nota 58 mm pada printer fisik Iware ZJ-5809.
-2. **Pengujian Live WhatsApp & Hardening Settings:** Melakukan uji live webhook dengan kredensial nomor uji Meta WhatsApp Cloud API / Twilio, memindahkan state `auto_reply_stock_enabled` dan deduplikasi dari memori ke PostgreSQL, serta menambahkan autentikasi admin pada `/api/chatbot/settings`.
+2. **Pengujian Live WhatsApp & Hardening Settings/Admin:** Melakukan uji live webhook dengan kredensial nomor uji Meta WhatsApp Cloud API (`WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`), memindahkan `auto_reply_stock_enabled` dari memori ke PostgreSQL, serta menambahkan autentikasi admin pada `/api/chatbot/settings` dan `/api/chatbot/deliveries*`.
 3. **Integrasi Pembayaran Frontend:** Menghubungkan antarmuka kasir frontend dengan endpoint `PATCH /api/dashboard/receipts/:number/payment`.
 4. **Penyempurnaan Offline Mode:** Mengembangkan sinkronisasi dua arah offline-first penuh menggunakan IndexedDB dan Service Worker agar katalog produk dan pelanggan tetap dapat dibuka saat offline.
 5. **Analisis Data Transaksi UMKM:** Melakukan analisis eksploratori (EDA) dan evaluasi ulang model bila data transaksi/percakapan riil UMKM yang berizin tersedia.

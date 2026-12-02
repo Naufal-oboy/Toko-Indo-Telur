@@ -1,6 +1,6 @@
 # Database Schema — Toko Indo Telur
 
-Dokumentasi skema database PostgreSQL untuk sistem kasir dan inventori Toko Indo Telur, mencakup migration `001_initial_schema.sql`, `002_dashboard.sql`, `003_payment_workflow.sql`, dan `004_fix_payment_state_constraint.sql`.
+Dokumentasi skema database PostgreSQL untuk sistem kasir dan inventori Toko Indo Telur, mencakup migration `001_initial_schema.sql`, `002_dashboard.sql`, `003_payment_workflow.sql`, `004_fix_payment_state_constraint.sql`, dan `005_webhook_deliveries.sql`.
 
 ## ERD (Entity Relationship Diagram)
 
@@ -164,6 +164,25 @@ Menyimpan pasangan metadata key-value bertipe timestamp untuk operasional dashbo
 - `name TEXT PRIMARY KEY`: Nama konfigurasi (misalnya `'lastBackup'`, `'lastSync'`).
 - `value TIMESTAMPTZ NOT NULL`: Nilai timestamp terakhir operasi dilakukan.
 
+### 8. `webhook_deliveries` (Ditambahkan pada `005_webhook_deliveries.sql`)
+Menyimpan pelacakan outbox dan idempotensi pengiriman balasan webhook WhatsApp agar retry webhook tidak memanggil ulang AI Service secara berulang dan membedakan kegagalan definitif, sementara, maupun timeout ambigu (`unknown`).
+- `id BIGSERIAL PRIMARY KEY`: ID internal catatan delivery.
+- `provider VARCHAR(32) NOT NULL`: Sumber webhook (saat ini digunakan `'meta_whatsapp'` atau `'simulator'`).
+- `external_message_id VARCHAR(255) NOT NULL`: ID pesan dari provider (mis. `wamid.*`); bersama `provider` membentuk constraint `UNIQUE (provider, external_message_id)`.
+- `channel VARCHAR(64) NOT NULL DEFAULT 'whatsapp_test'`: Kanal percakapan.
+- `recipient_hash VARCHAR(64)`: Hash SHA-256 dari `provider:sender_id` untuk korelasi tanpa memaparkan nomor HP pada API daftar/detail.
+- `recipient_ref TEXT`: Tujuan pengiriman sementara hanya saat balasan masih perlu retry; otomatis dibersihkan menjadi `NULL` segera setelah `delivery_status = 'sent'`.
+- `detected_intent VARCHAR(32)` & `ai_source VARCHAR(32)`: Intent dan sumber balasan AI.
+- `reply_text TEXT`: Teks balasan yang sudah dihasilkan AI sehingga retry pengiriman ulang tidak perlu memanggil ulang AI Service.
+- `processing_status VARCHAR(16) NOT NULL`: Status pemrosesan AI (`'processing'`, `'ready'`, `'failed'`).
+- `delivery_status VARCHAR(16) NOT NULL`: Status pengiriman keluar (`'pending'`, `'processing'`, `'sent'`, `'failed'`, `'unknown'`).
+- `failure_kind VARCHAR(32)`: Klasifikasi kegagalan (`'temporary'`, `'definitive'`, `'ambiguous_timeout'`, atau `NULL`).
+- `outbound_message_id VARCHAR(255)`: ID pesan balasan yang dikembalikan oleh provider (Meta `messages[0].id`).
+- `attempt_count INTEGER NOT NULL DEFAULT 0`: Jumlah percobaan pengiriman keluar.
+- `last_http_status INTEGER`, `last_error_code VARCHAR(64)`, `last_error_message TEXT`: Informasi ringkas hasil/error tanpa menyimpan token atau raw payload webhook.
+- `last_attempt_at TIMESTAMPTZ`, `sent_at TIMESTAMPTZ`, `created_at TIMESTAMPTZ`, `updated_at TIMESTAMPTZ` (diperbarui via `trg_webhook_deliveries_set_updated_at`).
+- **Retensi & pembersihan:** Tidak menyimpan raw payload webhook maupun teks pesan asli pelanggan. Fungsi `purgeExpiredWebhookDeliveries({ retentionDays = 30 })` menghapus catatan selesai/gagal yang melewati masa retensi 30 hari.
+
 ---
 
 ## Aturan Mutasi Stok & Penegakan Integritas Data
@@ -212,9 +231,9 @@ Untuk mencegah pencatatan transaksi ganda akibat gangguan jaringan atau retry pe
 Dari folder `backend/`:
 ```powershell
 npm.cmd run migrate    # Menjalankan script run-migrations.js dengan advisory lock
-npm.cmd run db:verify  # Memverifikasi 7 tabel aplikasi, sequence invoice, foreign key, dan constraint
+npm.cmd run db:verify  # Memverifikasi 8 tabel aplikasi, sequence invoice, foreign key, dan constraint
 ```
 
 ### Catatan Pemeliharaan Migration
-1. Skrip `backend/scripts/verify-database.js` memverifikasi 7 tabel aplikasi (`customers`, `dashboard_settings`, `products`, `transactions`, `transaction_items`, `stock_movements`, `sync_records`), sequence `dashboard_invoice_seq`, foreign key, constraint stok, dan constraint status pembayaran (`ck_transactions_payment_state`).
-2. Perubahan skema database di masa mendatang wajib dibuat melalui file migrasi baru (misalnya `005_xxx.sql`), tidak diperkenankan mengubah file migrasi `001` sampai `004` karena mekanisme checksum SHA-256 pada tabel `schema_migrations` akan menolak file yang berubah.
+1. Skrip `backend/scripts/verify-database.js` memverifikasi 8 tabel aplikasi (`customers`, `dashboard_settings`, `products`, `transactions`, `transaction_items`, `stock_movements`, `sync_records`, `webhook_deliveries`), sequence `dashboard_invoice_seq`, foreign key, constraint stok, constraint status pembayaran (`ck_transactions_payment_state`), serta constraint unique `(provider, external_message_id)` dan status `webhook_deliveries`.
+2. Perubahan skema database di masa mendatang wajib dibuat melalui file migrasi baru (misalnya `006_xxx.sql`), tidak diperkenankan mengubah file migrasi `001` sampai `005` karena mekanisme checksum SHA-256 pada tabel `schema_migrations` akan menolak file yang berubah.
