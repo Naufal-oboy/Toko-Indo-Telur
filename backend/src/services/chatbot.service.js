@@ -1,8 +1,13 @@
+import crypto from "node:crypto";
 import { pool } from "../config/database.js";
 
 const DEFAULT_AI_SERVICE_URL = "https://winsencoded-toko-indo-telur-ai.hf.space";
 const DEFAULT_AI_TIMEOUT_MS = 20000;
 const DEFAULT_GRAPH_API_VERSION = "v21.0";
+const WEBHOOK_DEDUP_TTL_MS = 15 * 60 * 1000;
+const WEBHOOK_DEDUP_MAX_ENTRIES = 5000;
+
+const processedWebhookMessages = new Map();
 
 const ACTIVE_PRODUCTS_SELECT_SQL = `
   SELECT
@@ -64,6 +69,7 @@ export function getAiServiceConfig() {
 
 export function getWhatsappConfig() {
   const verifyToken = (process.env.WHATSAPP_VERIFY_TOKEN || "").trim();
+  const appSecret = (process.env.WHATSAPP_APP_SECRET || "").trim();
   const accessToken = (process.env.WHATSAPP_ACCESS_TOKEN || "").trim();
   const phoneNumberId = (process.env.WHATSAPP_PHONE_NUMBER_ID || "").trim();
   const graphApiVersion = (
@@ -73,11 +79,139 @@ export function getWhatsappConfig() {
   return {
     verifyToken,
     verifyTokenConfigured: Boolean(verifyToken),
+    appSecret,
+    appSecretConfigured: Boolean(appSecret),
     accessToken,
     phoneNumberId,
     graphApiVersion,
     outboundConfigured: Boolean(accessToken && phoneNumberId),
   };
+}
+
+export function timingSafeStringEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") {
+    return false;
+  }
+  const digestA = crypto.createHash("sha256").update(a, "utf8").digest();
+  const digestB = crypto.createHash("sha256").update(b, "utf8").digest();
+  return crypto.timingSafeEqual(digestA, digestB);
+}
+
+export function verifyMetaWebhookSignature({ rawBody, signatureHeader, appSecret }) {
+  if (!appSecret) {
+    return {
+      ok: false,
+      status: 503,
+      reason: "app_secret_not_configured",
+      message: "WHATSAPP_APP_SECRET belum dikonfigurasi pada server.",
+    };
+  }
+
+  if (typeof signatureHeader !== "string" || !signatureHeader.trim()) {
+    return {
+      ok: false,
+      status: 401,
+      reason: "signature_missing",
+      message: "Header X-Hub-Signature-256 wajib disertakan.",
+    };
+  }
+
+  const match = /^sha256=([a-fA-F0-9]{64})$/.exec(signatureHeader.trim());
+  if (!match) {
+    return {
+      ok: false,
+      status: 401,
+      reason: "signature_invalid",
+      message: "Signature X-Hub-Signature-256 tidak valid.",
+    };
+  }
+
+  if (!Buffer.isBuffer(rawBody)) {
+    return {
+      ok: false,
+      status: 400,
+      reason: "raw_body_missing",
+      message: "Raw request body tidak tersedia untuk verifikasi signature.",
+    };
+  }
+
+  const expectedDigest = crypto
+    .createHmac("sha256", appSecret)
+    .update(rawBody)
+    .digest();
+  const providedDigest = Buffer.from(match[1], "hex");
+
+  if (
+    expectedDigest.length !== providedDigest.length
+    || !crypto.timingSafeEqual(expectedDigest, providedDigest)
+  ) {
+    return {
+      ok: false,
+      status: 401,
+      reason: "signature_invalid",
+      message: "Signature X-Hub-Signature-256 tidak valid.",
+    };
+  }
+
+  return { ok: true };
+}
+
+function pruneExpiredWebhookMessages(now) {
+  for (const [key, entry] of processedWebhookMessages.entries()) {
+    if (entry.expiresAt <= now) {
+      processedWebhookMessages.delete(key);
+    }
+  }
+}
+
+export function claimWebhookMessage(provider, messageId) {
+  if (typeof messageId !== "string" || !messageId.trim()) {
+    return { duplicate: false };
+  }
+
+  const now = Date.now();
+  pruneExpiredWebhookMessages(now);
+
+  const key = `${provider}:${messageId.trim()}`;
+  const existing = processedWebhookMessages.get(key);
+  if (existing && existing.expiresAt > now) {
+    return { duplicate: true };
+  }
+
+  if (processedWebhookMessages.size >= WEBHOOK_DEDUP_MAX_ENTRIES) {
+    const oldestKey = processedWebhookMessages.keys().next().value;
+    if (oldestKey !== undefined) {
+      processedWebhookMessages.delete(oldestKey);
+    }
+  }
+
+  processedWebhookMessages.set(key, {
+    status: "processing",
+    expiresAt: now + WEBHOOK_DEDUP_TTL_MS,
+  });
+  return { duplicate: false };
+}
+
+export function completeWebhookMessage(provider, messageId) {
+  if (typeof messageId !== "string" || !messageId.trim()) {
+    return;
+  }
+  const key = `${provider}:${messageId.trim()}`;
+  processedWebhookMessages.set(key, {
+    status: "processed",
+    expiresAt: Date.now() + WEBHOOK_DEDUP_TTL_MS,
+  });
+}
+
+export function releaseWebhookMessage(provider, messageId) {
+  if (typeof messageId !== "string" || !messageId.trim()) {
+    return;
+  }
+  processedWebhookMessages.delete(`${provider}:${messageId.trim()}`);
+}
+
+export function resetProcessedWebhookMessages() {
+  processedWebhookMessages.clear();
 }
 
 export function getChatbotSettingsState() {
@@ -117,7 +251,10 @@ export async function fetchActiveProductsReadOnly(dbPool = pool) {
   }));
 }
 
-async function fetchJsonWithTimeout(url, { method = "GET", headers = {}, body, timeoutMs }) {
+async function fetchJsonWithTimeout(
+  url,
+  { method = "GET", headers = {}, body, timeoutMs, serviceLabel = "Layanan AI" },
+) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -146,12 +283,12 @@ async function fetchJsonWithTimeout(url, { method = "GET", headers = {}, body, t
     };
   } catch (error) {
     if (error?.name === "AbortError") {
-      const timeoutError = new Error("Layanan AI melebihi batas waktu respons.");
-      timeoutError.code = "AI_TIMEOUT";
+      const timeoutError = new Error(`${serviceLabel} melebihi batas waktu respons.`);
+      timeoutError.code = serviceLabel === "Layanan AI" ? "AI_TIMEOUT" : "EXTERNAL_TIMEOUT";
       throw timeoutError;
     }
-    const networkError = new Error("Layanan AI sedang tidak dapat dihubungi.");
-    networkError.code = "AI_UNREACHABLE";
+    const networkError = new Error(`${serviceLabel} sedang tidak dapat dihubungi.`);
+    networkError.code = serviceLabel === "Layanan AI" ? "AI_UNREACHABLE" : "EXTERNAL_UNREACHABLE";
     throw networkError;
   } finally {
     clearTimeout(timer);
@@ -334,7 +471,14 @@ export function parseIncomingWebhookPayload(body) {
   }
 
   // 1. Meta WhatsApp Cloud API format
-  if (body.object === "whatsapp_business_account" && Array.isArray(body.entry)) {
+  if (body.object === "whatsapp_business_account") {
+    if (!Array.isArray(body.entry)) {
+      return {
+        kind: "invalid",
+        error: "Payload Meta WhatsApp tidak valid: entry harus berupa array.",
+      };
+    }
+
     const value = body.entry?.[0]?.changes?.[0]?.value;
     const messages = value?.messages;
     if (!Array.isArray(messages) || messages.length === 0) {
@@ -358,7 +502,18 @@ export function parseIncomingWebhookPayload(body) {
   }
 
   // 2. Twilio WhatsApp Sandbox format
+  if (
+    (typeof body.MessageStatus === "string" || typeof body.SmsStatus === "string")
+    && body.Body === undefined
+  ) {
+    return { kind: "ignored_event", reason: "twilio_status_event" };
+  }
+
   if (typeof body.Body === "string") {
+    if (body.Body === "" && Number(body.NumMedia) > 0) {
+      return { kind: "ignored_event", reason: "unsupported_message_type:media" };
+    }
+
     return {
       kind: "message",
       provider: "twilio_whatsapp",
@@ -398,7 +553,11 @@ export function parseIncomingWebhookPayload(body) {
   };
 }
 
-export async function sendMetaWhatsappTextReply({ to, text }) {
+export async function sendMetaWhatsappTextReply({
+  to,
+  text,
+  graphBaseUrl = "https://graph.facebook.com",
+}) {
   const wa = getWhatsappConfig();
   if (!wa.outboundConfigured) {
     return {
@@ -408,7 +567,8 @@ export async function sendMetaWhatsappTextReply({ to, text }) {
     };
   }
 
-  const endpoint = `https://graph.facebook.com/${wa.graphApiVersion}/${wa.phoneNumberId}/messages`;
+  const base = graphBaseUrl.replace(/\/+$/, "");
+  const endpoint = `${base}/${wa.graphApiVersion}/${wa.phoneNumberId}/messages`;
   try {
     const response = await fetchJsonWithTimeout(endpoint, {
       method: "POST",
@@ -423,15 +583,21 @@ export async function sendMetaWhatsappTextReply({ to, text }) {
         text: { body: text },
       },
       timeoutMs: 10000,
+      serviceLabel: "WhatsApp Cloud API",
     });
+
+    if (!response.ok) {
+      console.error(`WhatsApp Cloud API outbound error: HTTP ${response.status}`);
+    }
 
     return {
       sent: response.ok,
       delivery_mode: "whatsapp_cloud_api",
       http_status: response.status,
+      ...(response.ok ? {} : { reason: "whatsapp_api_error" }),
     };
   } catch (error) {
-    console.error("WhatsApp Cloud API outbound send error:", error.code || error.message);
+    console.error("WhatsApp Cloud API outbound send error:", error.code || "whatsapp_send_failed");
     return {
       sent: false,
       delivery_mode: "whatsapp_cloud_api",

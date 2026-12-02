@@ -262,7 +262,7 @@ curl -X POST http://localhost:8000/ai/suggest-reply \
 Endpoint orkestrator respons chatbot end-to-end. Endpoint ini menerima input pesan, memprediksi intent, mengambil data produk (dari payload / *read-only* backend `GET /api/products` / sampel fallback), dan menyusun jawaban.
 
 > **Catatan Integrasi WhatsApp:**
-> Endpoint ini saat ini berfungsi sebagai **antarmuka simulator / siap-webhook**. Keberadaan endpoint ini **belum membuktikan adanya integrasi WhatsApp secara langsung** (belum ada webhook WhatsApp Business API atau sandbox live yang terhubung ke server).
+> Endpoint AI Service ini berfungsi sebagai **antarmuka simulator / siap-webhook**. Gateway webhook WhatsApp (`GET/POST /api/chatbot/webhook` termasuk validasi signature `X-Hub-Signature-256` Meta dan deduplikasi pesan) diimplementasikan pada **Backend Express (`backend/`)** (lihat `docs/chatbot-integration.md`) dan telah diuji menggunakan mock/simulator serta AI Service publik; pengiriman pesan live ke nomor WhatsApp uji nyata belum dijalankan karena kredensial WhatsApp bisnis/sandbox live belum dikonfigurasi.
 
 ```bash
 curl -X POST http://localhost:8000/ai/chatbot/respond \

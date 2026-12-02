@@ -14,10 +14,16 @@ app.use(cors({
   origin: process.env.FRONTEND_URL || "http://localhost:5173",
 }));
 
+function captureWebhookRawBody(req, _res, buf) {
+  if (req.originalUrl && req.originalUrl.split("?")[0] === "/api/chatbot/webhook") {
+    req.rawBody = buf;
+  }
+}
+
 app.use("/api/dashboard/restore", express.json({ limit: "10mb" }));
 app.use("/api/dashboard", express.json(), dashboardRoutes);
-app.use(express.json());
-app.use(express.urlencoded({ extended: false }));
+app.use(express.json({ verify: captureWebhookRawBody }));
+app.use(express.urlencoded({ extended: false, verify: captureWebhookRawBody }));
 app.use("/api/products", productRoutes);
 app.use("/api/chatbot", chatbotRoutes);
 
