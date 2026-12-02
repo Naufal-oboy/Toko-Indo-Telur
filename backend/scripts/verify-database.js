@@ -10,6 +10,7 @@ const expectedTables = [
   "transaction_items",
   "stock_movements",
   "sync_records",
+  "webhook_deliveries",
 ];
 
 async function expectFailure(client, label, query, expectedCode) {
@@ -168,6 +169,28 @@ async function verifyDatabase() {
         `INSERT INTO transactions (client_transaction_id, invoice_number, payment_status, payment_method)
          VALUES ('${randomUUID()}', 'TEST-PAY-PAID-${randomUUID()}', 'paid', NULL)`,
         "23514",
+      );
+
+      await expectFailure(
+        client,
+        "delivery status webhook tidak valid",
+        `INSERT INTO webhook_deliveries (provider, external_message_id, delivery_status)
+         VALUES ('meta_whatsapp', 'wamid.invalid.${randomUUID()}', 'delivered')`,
+        "23514",
+      );
+
+      const dupMsgId = `wamid.dup.${randomUUID()}`;
+      await client.query(
+        `INSERT INTO webhook_deliveries (provider, external_message_id, processing_status, delivery_status)
+         VALUES ('meta_whatsapp', $1, 'ready', 'pending')`,
+        [dupMsgId],
+      );
+      await expectFailure(
+        client,
+        "duplikasi provider dan external_message_id pada webhook_deliveries",
+        `INSERT INTO webhook_deliveries (provider, external_message_id, processing_status, delivery_status)
+         VALUES ('meta_whatsapp', '${dupMsgId}', 'processing', 'processing')`,
+        "23505",
       );
 
       await client.query("ROLLBACK");

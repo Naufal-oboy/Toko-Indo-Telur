@@ -3,11 +3,16 @@ import { pool } from "../config/database.js";
 
 const DEFAULT_AI_SERVICE_URL = "https://winsencoded-toko-indo-telur-ai.hf.space";
 const DEFAULT_AI_TIMEOUT_MS = 20000;
+const DEFAULT_OUTBOUND_TIMEOUT_MS = 10000;
 const DEFAULT_GRAPH_API_VERSION = "v21.0";
+const DEFAULT_META_GRAPH_BASE_URL = "https://graph.facebook.com";
 const WEBHOOK_DEDUP_TTL_MS = 15 * 60 * 1000;
 const WEBHOOK_DEDUP_MAX_ENTRIES = 5000;
 
 const processedWebhookMessages = new Map();
+const testProviderEndpoints = {
+  metaGraphBaseUrl: null,
+};
 
 const ACTIVE_PRODUCTS_SELECT_SQL = `
   SELECT
@@ -76,6 +81,14 @@ export function getWhatsappConfig() {
     process.env.WHATSAPP_GRAPH_API_VERSION || DEFAULT_GRAPH_API_VERSION
   ).trim();
 
+  const parsedOutboundTimeout = Number(
+    process.env.WHATSAPP_OUTBOUND_TIMEOUT_MS || DEFAULT_OUTBOUND_TIMEOUT_MS,
+  );
+  const outboundTimeoutMs =
+    Number.isFinite(parsedOutboundTimeout) && parsedOutboundTimeout > 0
+      ? parsedOutboundTimeout
+      : DEFAULT_OUTBOUND_TIMEOUT_MS;
+
   return {
     verifyToken,
     verifyTokenConfigured: Boolean(verifyToken),
@@ -85,7 +98,12 @@ export function getWhatsappConfig() {
     phoneNumberId,
     graphApiVersion,
     outboundConfigured: Boolean(accessToken && phoneNumberId),
+    outboundTimeoutMs,
   };
+}
+
+export function setTestProviderEndpoints({ metaGraphBaseUrl = null } = {}) {
+  testProviderEndpoints.metaGraphBaseUrl = metaGraphBaseUrl;
 }
 
 export function timingSafeStringEqual(a, b) {
@@ -257,12 +275,18 @@ async function fetchJsonWithTimeout(
 ) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const serializedBody =
+    typeof body === "string"
+      ? body
+      : body !== undefined
+        ? JSON.stringify(body)
+        : undefined;
 
   try {
     const response = await fetch(url, {
       method,
       headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: serializedBody,
       signal: controller.signal,
     });
 
@@ -462,8 +486,7 @@ export async function requestChatbotRespond({
 /**
  * Extract incoming customer chat message from:
  * 1) Meta WhatsApp Cloud API webhook payload
- * 2) Twilio WhatsApp webhook payload (Body / From)
- * 3) Direct simulator JSON payload (message / sender_id)
+ * 2) Direct simulator JSON payload (message / sender_id)
  */
 export function parseIncomingWebhookPayload(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
@@ -501,30 +524,7 @@ export function parseIncomingWebhookPayload(body) {
     };
   }
 
-  // 2. Twilio WhatsApp Sandbox format
-  if (
-    (typeof body.MessageStatus === "string" || typeof body.SmsStatus === "string")
-    && body.Body === undefined
-  ) {
-    return { kind: "ignored_event", reason: "twilio_status_event" };
-  }
-
-  if (typeof body.Body === "string") {
-    if (body.Body === "" && Number(body.NumMedia) > 0) {
-      return { kind: "ignored_event", reason: "unsupported_message_type:media" };
-    }
-
-    return {
-      kind: "message",
-      provider: "twilio_whatsapp",
-      channel: "whatsapp_test",
-      senderId: String(body.From || "twilio-test-user"),
-      messageId: body.MessageSid || null,
-      message: body.Body,
-    };
-  }
-
-  // 3. Direct simulator payload (Risiko #7 fallback)
+  // 2. Direct simulator payload (Risiko #7 fallback)
   if (typeof body.message === "string") {
     return {
       kind: "message",
@@ -549,26 +549,46 @@ export function parseIncomingWebhookPayload(body) {
 
   return {
     kind: "invalid",
-    error: "Format payload webhook tidak dikenali. Gunakan format Meta WhatsApp, Twilio, atau simulator ({ message }).",
+    error: "Format payload webhook tidak dikenali. Gunakan format Meta WhatsApp atau simulator ({ message }).",
   };
+}
+
+function sanitizeProviderErrorMessage(rawMessage) {
+  if (typeof rawMessage !== "string" || !rawMessage.trim()) {
+    return null;
+  }
+  return rawMessage.trim().slice(0, 300);
+}
+
+function classifyOutboundHttpFailure(status) {
+  if (status === 408 || status === 429 || status >= 500) {
+    return { status: "pending", failureKind: "temporary" };
+  }
+  return { status: "failed", failureKind: "definitive" };
 }
 
 export async function sendMetaWhatsappTextReply({
   to,
   text,
-  graphBaseUrl = "https://graph.facebook.com",
+  graphBaseUrl,
 }) {
   const wa = getWhatsappConfig();
   if (!wa.outboundConfigured) {
     return {
       sent: false,
+      status: "pending",
       delivery_mode: "simulator",
       reason: "whatsapp_credentials_not_configured",
     };
   }
 
-  const base = graphBaseUrl.replace(/\/+$/, "");
+  const base = (
+    graphBaseUrl
+    || testProviderEndpoints.metaGraphBaseUrl
+    || DEFAULT_META_GRAPH_BASE_URL
+  ).replace(/\/+$/, "");
   const endpoint = `${base}/${wa.graphApiVersion}/${wa.phoneNumberId}/messages`;
+
   try {
     const response = await fetchJsonWithTimeout(endpoint, {
       method: "POST",
@@ -582,26 +602,537 @@ export async function sendMetaWhatsappTextReply({
         type: "text",
         text: { body: text },
       },
-      timeoutMs: 10000,
+      timeoutMs: wa.outboundTimeoutMs,
       serviceLabel: "WhatsApp Cloud API",
     });
 
-    if (!response.ok) {
-      console.error(`WhatsApp Cloud API outbound error: HTTP ${response.status}`);
+    if (response.ok) {
+      return {
+        sent: true,
+        status: "sent",
+        delivery_mode: "whatsapp_cloud_api",
+        http_status: response.status,
+        outbound_message_id: response.body?.messages?.[0]?.id || null,
+      };
     }
 
+    const classified = classifyOutboundHttpFailure(response.status);
+    console.error(`WhatsApp Cloud API outbound error: HTTP ${response.status}`);
+
     return {
-      sent: response.ok,
+      sent: false,
+      status: classified.status,
+      failure_kind: classified.failureKind,
       delivery_mode: "whatsapp_cloud_api",
       http_status: response.status,
-      ...(response.ok ? {} : { reason: "whatsapp_api_error" }),
+      reason: `whatsapp_http_${response.status}`,
+      error_message: sanitizeProviderErrorMessage(response.body?.error?.message),
     };
   } catch (error) {
+    const isTimeout = error.code === "EXTERNAL_TIMEOUT";
     console.error("WhatsApp Cloud API outbound send error:", error.code || "whatsapp_send_failed");
     return {
       sent: false,
+      status: isTimeout ? "unknown" : "pending",
+      failure_kind: isTimeout ? "ambiguous_timeout" : "temporary",
       delivery_mode: "whatsapp_cloud_api",
-      reason: error.code || "whatsapp_send_failed",
+      http_status: null,
+      reason: error.code || "EXTERNAL_UNREACHABLE",
+      error_message: isTimeout
+        ? "Permintaan pengiriman Meta melebihi batas waktu; status di provider tidak dapat dipastikan."
+        : "Layanan Meta WhatsApp Cloud API tidak dapat dihubungi.",
     };
   }
+}
+
+export async function dispatchWhatsappReply({ provider, to, text }) {
+  if (provider === "meta_whatsapp") {
+    return sendMetaWhatsappTextReply({ to, text });
+  }
+  return {
+    sent: false,
+    status: "pending",
+    delivery_mode: "simulator",
+    reason: "simulator_channel",
+  };
+}
+
+export function isProviderOutboundConfigured(provider) {
+  const wa = getWhatsappConfig();
+  return provider === "meta_whatsapp" ? wa.outboundConfigured : false;
+}
+
+function hashRecipient(provider, senderId) {
+  if (typeof senderId !== "string" || !senderId.trim()) {
+    return null;
+  }
+  return crypto
+    .createHash("sha256")
+    .update(`${provider}:${senderId.trim()}`, "utf8")
+    .digest("hex");
+}
+
+export function sanitizeWebhookDeliveryRecord(row) {
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    provider: row.provider,
+    external_message_id: row.external_message_id,
+    channel: row.channel,
+    recipient_hash: row.recipient_hash,
+    detected_intent: row.detected_intent,
+    ai_source: row.ai_source,
+    has_reply_text: Boolean(row.reply_text),
+    processing_status: row.processing_status,
+    delivery_status: row.delivery_status,
+    failure_kind: row.failure_kind,
+    outbound_message_id: row.outbound_message_id,
+    attempt_count: Number(row.attempt_count ?? 0),
+    last_http_status: row.last_http_status,
+    last_error_code: row.last_error_code,
+    last_error_message: row.last_error_message,
+    last_attempt_at: row.last_attempt_at,
+    sent_at: row.sent_at,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+function buildDuplicateDeliveryView(row) {
+  if (row.delivery_status === "sent") {
+    return {
+      sent: true,
+      status: "sent",
+      delivery_mode: "whatsapp_cloud_api",
+      outbound_message_id: row.outbound_message_id,
+    };
+  }
+  if (row.delivery_status === "unknown") {
+    return {
+      sent: false,
+      status: "unknown",
+      failure_kind: row.failure_kind || "ambiguous_timeout",
+      delivery_mode: "whatsapp_cloud_api",
+      reason: row.last_error_code || "EXTERNAL_TIMEOUT",
+    };
+  }
+  if (row.delivery_status === "failed") {
+    return {
+      sent: false,
+      status: "failed",
+      failure_kind: row.failure_kind || "definitive",
+      delivery_mode: "whatsapp_cloud_api",
+      http_status: row.last_http_status,
+      reason: row.last_error_code || "delivery_failed",
+    };
+  }
+  const outboundConfigured = isProviderOutboundConfigured(row.provider);
+  return {
+    sent: false,
+    status: row.delivery_status,
+    delivery_mode: outboundConfigured ? "whatsapp_cloud_api" : "simulator",
+    reason: row.last_error_code || "duplicate_message",
+  };
+}
+
+export async function beginOrInspectWebhookDelivery({
+  provider,
+  externalMessageId,
+  channel,
+  senderId,
+  dbPool = pool,
+}) {
+  if (typeof externalMessageId !== "string" || !externalMessageId.trim()) {
+    return { action: "process_ai", untracked: true, record: null };
+  }
+
+  const normalizedId = externalMessageId.trim();
+  const recipientHash = hashRecipient(provider, senderId);
+  const outboundConfigured = isProviderOutboundConfigured(provider);
+  const recipientRef = outboundConfigured && typeof senderId === "string" && senderId.trim()
+    ? senderId.trim()
+    : null;
+
+  const client = await dbPool.connect();
+  try {
+    await client.query("BEGIN");
+
+    const inserted = await client.query(
+      `INSERT INTO webhook_deliveries (
+        provider, external_message_id, channel, recipient_hash, recipient_ref,
+        processing_status, delivery_status
+      ) VALUES ($1, $2, $3, $4, $5, 'processing', 'processing')
+      ON CONFLICT (provider, external_message_id) DO NOTHING
+      RETURNING *`,
+      [provider, normalizedId, channel, recipientHash, recipientRef],
+    );
+
+    if (inserted.rowCount > 0) {
+      await client.query("COMMIT");
+      return { action: "process_ai", untracked: false, record: inserted.rows[0] };
+    }
+
+    const existingRes = await client.query(
+      `SELECT *
+       FROM webhook_deliveries
+       WHERE provider = $1 AND external_message_id = $2
+       FOR UPDATE`,
+      [provider, normalizedId],
+    );
+    const existing = existingRes.rows[0];
+
+    if (existing.processing_status === "processing") {
+      await client.query("COMMIT");
+      return {
+        action: "ignore",
+        reason: "already_processing",
+        record: existing,
+        delivery: buildDuplicateDeliveryView(existing),
+      };
+    }
+
+    if (existing.processing_status === "failed") {
+      const reclaimed = await client.query(
+        `UPDATE webhook_deliveries
+         SET processing_status = 'processing',
+             delivery_status = 'processing',
+             recipient_ref = COALESCE($2, recipient_ref),
+             last_error_code = NULL,
+             last_error_message = NULL
+         WHERE id = $1
+         RETURNING *`,
+        [existing.id, recipientRef],
+      );
+      await client.query("COMMIT");
+      return { action: "process_ai", untracked: false, record: reclaimed.rows[0] };
+    }
+
+    // processing_status === 'ready' (AI reply already stored)
+    if (existing.delivery_status === "sent") {
+      await client.query("COMMIT");
+      return {
+        action: "ignore",
+        reason: "already_sent",
+        record: existing,
+        delivery: buildDuplicateDeliveryView(existing),
+      };
+    }
+
+    if (existing.delivery_status === "processing") {
+      await client.query("COMMIT");
+      return {
+        action: "ignore",
+        reason: "already_processing",
+        record: existing,
+        delivery: buildDuplicateDeliveryView(existing),
+      };
+    }
+
+    if (existing.delivery_status === "unknown") {
+      await client.query("COMMIT");
+      return {
+        action: "ignore",
+        reason: "delivery_status_unknown",
+        record: existing,
+        delivery: buildDuplicateDeliveryView(existing),
+      };
+    }
+
+    if (existing.delivery_status === "failed") {
+      await client.query("COMMIT");
+      return {
+        action: "ignore",
+        reason: "delivery_failed_definitively",
+        record: existing,
+        delivery: buildDuplicateDeliveryView(existing),
+      };
+    }
+
+    // delivery_status === 'pending'
+    if (!outboundConfigured) {
+      await client.query("COMMIT");
+      return {
+        action: "ignore",
+        reason: "duplicate_message",
+        record: existing,
+        delivery: buildDuplicateDeliveryView(existing),
+      };
+    }
+
+    const claimedForRetry = await client.query(
+      `UPDATE webhook_deliveries
+       SET delivery_status = 'processing',
+           recipient_ref = COALESCE($2, recipient_ref)
+       WHERE id = $1
+       RETURNING *`,
+      [existing.id, recipientRef],
+    );
+    await client.query("COMMIT");
+    return {
+      action: "retry_delivery",
+      untracked: false,
+      record: claimedForRetry.rows[0],
+    };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function saveWebhookAiResult({
+  deliveryId,
+  provider,
+  detectedIntent,
+  aiSource,
+  replyText,
+  dbPool = pool,
+}) {
+  if (!deliveryId) return null;
+  const outboundConfigured = isProviderOutboundConfigured(provider);
+  const nextDeliveryStatus = outboundConfigured ? "processing" : "pending";
+  const reasonCode = outboundConfigured ? null : "whatsapp_credentials_not_configured";
+
+  const { rows } = await dbPool.query(
+    `UPDATE webhook_deliveries
+     SET processing_status = 'ready',
+         detected_intent = $2,
+         ai_source = $3,
+         reply_text = $4,
+         delivery_status = $5,
+         last_error_code = $6
+     WHERE id = $1
+     RETURNING *`,
+    [deliveryId, detectedIntent, aiSource, replyText, nextDeliveryStatus, reasonCode],
+  );
+  return rows[0] || null;
+}
+
+export async function markWebhookProcessingFailed({
+  deliveryId,
+  errorCode,
+  errorMessage,
+  dbPool = pool,
+}) {
+  if (!deliveryId) return null;
+  const { rows } = await dbPool.query(
+    `UPDATE webhook_deliveries
+     SET processing_status = 'failed',
+         delivery_status = 'failed',
+         failure_kind = 'definitive',
+         last_error_code = $2,
+         last_error_message = $3
+     WHERE id = $1
+     RETURNING *`,
+    [deliveryId, errorCode || "processing_failed", sanitizeProviderErrorMessage(errorMessage)],
+  );
+  return rows[0] || null;
+}
+
+export async function recordWebhookDeliveryAttempt({
+  deliveryId,
+  deliveryResult,
+  dbPool = pool,
+}) {
+  if (!deliveryId) return null;
+  if (deliveryResult.sent) {
+    const { rows } = await dbPool.query(
+      `UPDATE webhook_deliveries
+       SET delivery_status = 'sent',
+           failure_kind = NULL,
+           outbound_message_id = $2,
+           attempt_count = attempt_count + 1,
+           last_http_status = $3,
+           last_error_code = NULL,
+           last_error_message = NULL,
+           last_attempt_at = NOW(),
+           sent_at = NOW(),
+           recipient_ref = NULL
+       WHERE id = $1
+       RETURNING *`,
+      [
+        deliveryId,
+        deliveryResult.outbound_message_id || null,
+        deliveryResult.http_status ?? null,
+      ],
+    );
+    return rows[0] || null;
+  }
+
+  const { rows } = await dbPool.query(
+    `UPDATE webhook_deliveries
+     SET delivery_status = $2,
+         failure_kind = $3,
+         attempt_count = attempt_count + 1,
+         last_http_status = $4,
+         last_error_code = $5,
+         last_error_message = $6,
+         last_attempt_at = NOW()
+     WHERE id = $1
+     RETURNING *`,
+    [
+      deliveryId,
+      deliveryResult.status || "pending",
+      deliveryResult.failure_kind || null,
+      deliveryResult.http_status ?? null,
+      deliveryResult.reason || null,
+      sanitizeProviderErrorMessage(deliveryResult.error_message),
+    ],
+  );
+  return rows[0] || null;
+}
+
+export async function listWebhookDeliveries({ status, limit = 50, dbPool = pool } = {}) {
+  const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
+  if (status) {
+    const { rows } = await dbPool.query(
+      `SELECT *
+       FROM webhook_deliveries
+       WHERE delivery_status = $1
+       ORDER BY updated_at DESC, id DESC
+       LIMIT $2`,
+      [status, safeLimit],
+    );
+    return rows.map(sanitizeWebhookDeliveryRecord);
+  }
+
+  const { rows } = await dbPool.query(
+    `SELECT *
+     FROM webhook_deliveries
+     ORDER BY updated_at DESC, id DESC
+     LIMIT $1`,
+    [safeLimit],
+  );
+  return rows.map(sanitizeWebhookDeliveryRecord);
+}
+
+export async function getWebhookDeliveryById(id, dbPool = pool) {
+  const { rows } = await dbPool.query(
+    "SELECT * FROM webhook_deliveries WHERE id = $1",
+    [id],
+  );
+  return rows[0] ? sanitizeWebhookDeliveryRecord(rows[0]) : null;
+}
+
+export async function retryWebhookDeliveryById({
+  id,
+  confirmUnknownRetry = false,
+  forceRetry = false,
+  dbPool = pool,
+}) {
+  const client = await dbPool.connect();
+  let claimedRow;
+
+  try {
+    await client.query("BEGIN");
+    const { rows } = await client.query(
+      "SELECT * FROM webhook_deliveries WHERE id = $1 FOR UPDATE",
+      [id],
+    );
+    const row = rows[0];
+    if (!row) {
+      await client.query("COMMIT");
+      return { status: 404, error: "Data delivery webhook tidak ditemukan." };
+    }
+
+    if (row.delivery_status === "sent") {
+      await client.query("COMMIT");
+      return {
+        status: 409,
+        error: "Balasan sudah berhasil dikirim sebelumnya dan tidak dikirim ulang.",
+      };
+    }
+
+    if (row.delivery_status === "processing") {
+      await client.query("COMMIT");
+      return { status: 409, error: "Pengiriman sedang diproses." };
+    }
+
+    if (row.processing_status !== "ready" || !row.reply_text) {
+      await client.query("COMMIT");
+      return { status: 409, error: "Balasan AI belum tersedia untuk dikirim ulang." };
+    }
+
+    if (row.delivery_status === "unknown" && !confirmUnknownRetry) {
+      await client.query("COMMIT");
+      return {
+        status: 409,
+        error:
+          "Status pengiriman sebelumnya unknown (timeout). Sertakan confirm_unknown_retry: true hanya setelah memastikan pesan belum diterima pelanggan.",
+      };
+    }
+
+    if (row.delivery_status === "failed" && !forceRetry) {
+      await client.query("COMMIT");
+      return {
+        status: 409,
+        error:
+          "Pengiriman sebelumnya gagal secara definitif. Sertakan force_retry: true untuk mencoba ulang secara manual setelah memperbaiki konfigurasi.",
+      };
+    }
+
+    if (!isProviderOutboundConfigured(row.provider)) {
+      await client.query("COMMIT");
+      return {
+        status: 503,
+        error: `Kredensial outbound untuk ${row.provider} belum dikonfigurasi pada server.`,
+      };
+    }
+
+    if (!row.recipient_ref) {
+      await client.query("COMMIT");
+      return {
+        status: 409,
+        error: "Tujuan pengiriman tidak tersedia pada catatan delivery ini.",
+      };
+    }
+
+    const updated = await client.query(
+      `UPDATE webhook_deliveries
+       SET delivery_status = 'processing'
+       WHERE id = $1
+       RETURNING *`,
+      [row.id],
+    );
+    claimedRow = updated.rows[0];
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  const deliveryResult = await dispatchWhatsappReply({
+    provider: claimedRow.provider,
+    to: claimedRow.recipient_ref,
+    text: claimedRow.reply_text,
+  });
+
+  const persisted = await recordWebhookDeliveryAttempt({
+    deliveryId: claimedRow.id,
+    deliveryResult,
+    dbPool,
+  });
+
+  return {
+    status: 200,
+    delivery: deliveryResult,
+    record: sanitizeWebhookDeliveryRecord(persisted),
+  };
+}
+
+export async function purgeExpiredWebhookDeliveries({
+  retentionDays = 30,
+  dbPool = pool,
+} = {}) {
+  const days = Math.max(1, Math.floor(Number(retentionDays) || 30));
+  const { rowCount } = await dbPool.query(
+    `DELETE FROM webhook_deliveries
+     WHERE delivery_status <> 'processing'
+       AND created_at < NOW() - make_interval(days => $1)`,
+    [days],
+  );
+  return { deletedCount: rowCount };
 }
