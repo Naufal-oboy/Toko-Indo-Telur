@@ -1,13 +1,18 @@
 import {
   checkAiServiceHealth,
+  claimWebhookMessage,
+  completeWebhookMessage,
   getAiServiceConfig,
   getChatbotSettingsState,
   getWhatsappConfig,
   parseIncomingWebhookPayload,
+  releaseWebhookMessage,
   requestChatbotRespond,
   requestPredictIntent,
   sendMetaWhatsappTextReply,
   setChatbotSettingsState,
+  timingSafeStringEqual,
+  verifyMetaWebhookSignature,
 } from "../services/chatbot.service.js";
 
 function validateNonEmptyMessage(rawMessage) {
@@ -40,6 +45,7 @@ export async function getChatbotHealth(req, res) {
         ai_service_http_status: aiHealth.status,
         ai_service_api_key_configured: aiConfig.apiKeyConfigured,
         whatsapp_verify_token_configured: waConfig.verifyTokenConfigured,
+        whatsapp_app_secret_configured: waConfig.appSecretConfigured,
         whatsapp_outbound_configured: waConfig.outboundConfigured,
         auto_reply_stock_enabled: settings.auto_reply_stock_enabled,
         ai_health: aiHealth.ok ? aiHealth.body?.data ?? null : null,
@@ -55,6 +61,7 @@ export async function getChatbotHealth(req, res) {
         ai_service_error: error.code || "AI_UNREACHABLE",
         ai_service_api_key_configured: aiConfig.apiKeyConfigured,
         whatsapp_verify_token_configured: waConfig.verifyTokenConfigured,
+        whatsapp_app_secret_configured: waConfig.appSecretConfigured,
         whatsapp_outbound_configured: waConfig.outboundConfigured,
         auto_reply_stock_enabled: settings.auto_reply_stock_enabled,
         ai_health: null,
@@ -184,6 +191,28 @@ export async function respondChatbot(req, res) {
     });
   }
 
+  if (
+    body.use_generative !== undefined
+    && body.use_generative !== null
+    && typeof body.use_generative !== "boolean"
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: "use_generative harus berupa boolean atau null.",
+    });
+  }
+
+  if (
+    body.simulate_failure !== undefined
+    && body.simulate_failure !== null
+    && typeof body.simulate_failure !== "boolean"
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: "simulate_failure harus berupa boolean atau null.",
+    });
+  }
+
   const result = await requestChatbotRespond({
     message,
     senderId: typeof body.sender_id === "string" ? body.sender_id : null,
@@ -228,7 +257,12 @@ export function verifyWhatsappWebhook(req, res) {
     });
   }
 
-  if (mode === "subscribe" && token === waConfig.verifyToken && typeof challenge === "string") {
+  if (
+    mode === "subscribe"
+    && timingSafeStringEqual(token, waConfig.verifyToken)
+    && typeof challenge === "string"
+    && challenge.length > 0
+  ) {
     return res.status(200).type("text/plain").send(challenge);
   }
 
@@ -239,7 +273,32 @@ export function verifyWhatsappWebhook(req, res) {
 }
 
 export async function receiveWhatsappWebhook(req, res) {
-  const parsed = parseIncomingWebhookPayload(req.body);
+  const body = req.body;
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return res.status(400).json({
+      success: false,
+      message: "Body webhook harus berupa objek JSON.",
+    });
+  }
+
+  const signatureHeader = req.get("x-hub-signature-256");
+  const isMetaWebhook = body.object === "whatsapp_business_account";
+  if (isMetaWebhook || signatureHeader !== undefined) {
+    const waConfig = getWhatsappConfig();
+    const sigCheck = verifyMetaWebhookSignature({
+      rawBody: req.rawBody,
+      signatureHeader,
+      appSecret: waConfig.appSecret,
+    });
+    if (!sigCheck.ok) {
+      return res.status(sigCheck.status).json({
+        success: false,
+        message: sigCheck.message,
+      });
+    }
+  }
+
+  const parsed = parseIncomingWebhookPayload(body);
 
   if (parsed.kind === "invalid") {
     return res.status(400).json({
@@ -267,33 +326,58 @@ export async function receiveWhatsappWebhook(req, res) {
     });
   }
 
-  const chatbotResult = await requestChatbotRespond({
-    message,
-    senderId: parsed.senderId,
-    channel: parsed.channel,
-    products: parsed.products,
-    useGenerative: parsed.useGenerative ?? true,
-    autoReplyStockEnabled: parsed.autoReplyStockEnabled,
-    simulateFailure: parsed.simulateFailure ?? false,
-  });
-
-  if (chatbotResult.errorMessage) {
-    return res.status(chatbotResult.status).json({
-      success: false,
-      message: chatbotResult.errorMessage,
+  const claim = claimWebhookMessage(parsed.provider, parsed.messageId);
+  if (claim.duplicate) {
+    return res.status(200).json({
+      success: true,
+      message: "Pesan webhook duplikat diabaikan",
+      data: {
+        ignored: true,
+        duplicate: true,
+        reason: "duplicate_message",
+        provider: parsed.provider,
+        message_id: parsed.messageId,
+      },
     });
   }
 
+  let chatbotResult;
   let delivery = {
     sent: false,
     delivery_mode: "simulator",
     reason: "simulator_channel",
   };
-  if (parsed.provider === "meta_whatsapp") {
-    delivery = await sendMetaWhatsappTextReply({
-      to: parsed.senderId,
-      text: chatbotResult.data.reply,
+
+  try {
+    chatbotResult = await requestChatbotRespond({
+      message,
+      senderId: parsed.senderId,
+      channel: parsed.channel,
+      products: parsed.products,
+      useGenerative: parsed.useGenerative ?? true,
+      autoReplyStockEnabled: parsed.autoReplyStockEnabled,
+      simulateFailure: parsed.simulateFailure ?? false,
     });
+
+    if (chatbotResult.errorMessage) {
+      releaseWebhookMessage(parsed.provider, parsed.messageId);
+      return res.status(chatbotResult.status).json({
+        success: false,
+        message: chatbotResult.errorMessage,
+      });
+    }
+
+    if (parsed.provider === "meta_whatsapp") {
+      delivery = await sendMetaWhatsappTextReply({
+        to: parsed.senderId,
+        text: chatbotResult.data.reply,
+      });
+    }
+
+    completeWebhookMessage(parsed.provider, parsed.messageId);
+  } catch (err) {
+    releaseWebhookMessage(parsed.provider, parsed.messageId);
+    throw err;
   }
 
   return res.status(200).json({

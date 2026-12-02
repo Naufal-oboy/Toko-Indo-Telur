@@ -35,6 +35,7 @@ Salin dari `backend/.env.example` (jangan commit `.env` ke GitHub):
 | `CHATBOT_AUTO_REPLY_STOCK_ENABLED` | `true` | Nilai awal toggle jawaban stok otomatis (Risiko #3) |
 | `CHATBOT_ALLOW_AI_SAMPLE_FALLBACK` | `true` | Izinkan fallback katalog contoh saat PostgreSQL belum aktif di mode demo |
 | `WHATSAPP_VERIFY_TOKEN` | *(kosong)* | Token verifikasi `GET /api/chatbot/webhook` untuk Meta WhatsApp Cloud API |
+| `WHATSAPP_APP_SECRET` | *(kosong)* | App Secret Meta untuk memvalidasi header `X-Hub-Signature-256` (HMAC SHA-256 atas raw request body) pada `POST /api/chatbot/webhook` |
 | `WHATSAPP_ACCESS_TOKEN` | *(kosong)* | Token akses Meta Cloud API (bila kosong, berjalan aman di mode simulator tanpa kirim pesan keluar) |
 | `WHATSAPP_PHONE_NUMBER_ID` | *(kosong)* | Phone Number ID nomor uji Meta WhatsApp Cloud API |
 
@@ -74,20 +75,37 @@ Membaca produk aktif dari PostgreSQL secara *read-only*, menyisipkan status `aut
 ```
 
 ### 5) `GET /api/chatbot/webhook` & `POST /api/chatbot/webhook` (WhatsApp Nomor Uji + Simulator — Risiko #7)
-- **`GET /api/chatbot/webhook`**: Verifikasi Meta WhatsApp Cloud API (`hub.mode=subscribe`, `hub.verify_token`, `hub.challenge`).
+- **`GET /api/chatbot/webhook`**: Verifikasi Meta WhatsApp Cloud API (`hub.mode=subscribe`, `hub.verify_token`, `hub.challenge`) menggunakan perbandingan token yang tahan terhadap *timing attack* (`503` bila `WHATSAPP_VERIFY_TOKEN` belum diatur, `403` bila token tidak cocok).
 - **`POST /api/chatbot/webhook`**: Mendukung 3 format payload sekaligus:
-  1. **Meta WhatsApp Cloud API** (`object: "whatsapp_business_account"`, `entry[0].changes[0].value.messages[0]`) — bila `WHATSAPP_ACCESS_TOKEN` & `WHATSAPP_PHONE_NUMBER_ID` diisi, balasan dikirim otomatis ke nomor uji; bila kosong, berjalan aman di `delivery_mode: "simulator"`.
-  2. **Twilio WhatsApp Sandbox** (`Body`, `From`, `MessageSid`).
+  1. **Meta WhatsApp Cloud API** (`object: "whatsapp_business_account"`, `entry[0].changes[0].value.messages[0]`):
+     - **Validasi signature `X-Hub-Signature-256` (wajib, *fail-closed*):** Backend menangkap *raw request body* pada rute `/api/chatbot/webhook` lalu memvalidasi HMAC SHA-256 menggunakan `WHATSAPP_APP_SECRET` dan `crypto.timingSafeEqual` (`503` bila `WHATSAPP_APP_SECRET` belum dikonfigurasi, `401` bila signature tidak tersedia atau tidak valid).
+     - **Penanganan event non-teks & duplikasi:** Status event (`statuses` tanpa `messages`) dan tipe pesan tidak didukung (misal `image`) dijawab `200` dengan `{ ignored: true }`. Pesan duplikat berdasarkan `message_id` (`wamid.*`) diabaikan oleh cache deduplikasi dalam memori (TTL 15 menit, maksimal 5.000 entri) agar tidak memicu AI/balasan ganda.
+     - **Pengiriman keluar:** Bila `WHATSAPP_ACCESS_TOKEN` dan `WHATSAPP_PHONE_NUMBER_ID` diisi, balasan dikirim via Graph API dengan penanganan error aman tanpa membocorkan token; bila kosong, berjalan aman di `delivery_mode: "simulator"`.
+  2. **Twilio WhatsApp Sandbox** (`Body`, `From`, `MessageSid`; juga menangani *status callback* `MessageStatus`/`SmsStatus` dan deduplikasi `MessageSid`).
   3. **Simulator langsung** (`{ "message": "stok telor ada?", "sender_id": "sim-01" }`) sebagai rencana cadangan demonstrasi (Risiko #7).
 
 ---
 
-## 4. Cara Menjalankan Pengujian Integrasi
+## 4. Audit Keamanan & Keterbatasan Saat Ini
+
+1. **Endpoint Pengaturan Tanpa Autentikasi (`GET/PUT /api/chatbot/settings`):**
+   - Saat ini rute `/api/chatbot/settings` (serta `/api/chatbot/respond` dan mode simulator pada `/api/chatbot/webhook`) belum dilindungi autentikasi/otorisasi karena arsitektur kasir MVP belum menerapkan sistem login pengguna.
+   - **Risiko:** Pihak luar yang dapat menjangkau server Express dapat membaca atau mengubah `auto_reply_stock_enabled`.
+   - **Rekomendasi bertahap (sesuai arsitektur saat ini):** Sebelum deployment publik backend Express, tambahkan proteksi minimal berupa header API key admin khusus server (`CHATBOT_ADMIN_API_KEY` dengan `timingSafeEqual`) pada `PUT /api/chatbot/settings`, batasi CORS secara ketat, dan nonaktifkan payload simulator pada `/api/chatbot/webhook` di lingkungan produksi.
+2. **State Pengaturan & Deduplikasi di Memori Aplikasi:**
+   - `auto_reply_stock_enabled` dan daftar `message_id` yang sudah diproses disimpan di memori proses Node.js, sehingga nilainya kembali ke default `.env` saat server restart dan tidak dibagikan lintas instance.
+   - **Rekomendasi:** Pindahkan persistensi `auto_reply_stock_enabled` ke tabel `dashboard_settings` (atau tabel konfigurasi PostgreSQL baru melalui migration) dan simpan log `message_id` webhook bila backend dijalankan multi-instance.
+3. **Verifikasi Signature Twilio:**
+   - Validasi HMAC SHA-256 (`X-Hub-Signature-256`) telah diterapkan dan diuji untuk Meta WhatsApp Cloud API. Untuk Twilio Sandbox, validasi `X-Twilio-Signature` belum diimplementasikan.
+
+---
+
+## 5. Cara Menjalankan Pengujian Integrasi
 
 Dari folder `backend/` (setelah `npm install`):
 
 ```bash
-# Uji otomatis dengan mock AI server lokal (cepat, offline-safe, mencakup TC-07/08/10 & Risiko #3/#7)
+# Uji otomatis dengan mock AI server lokal & skema PostgreSQL terisolasi (mencakup TC-07/08/10, Risiko #3/#7, signature webhook & deduplikasi)
 npm run test:chatbot
 
 # Uji end-to-end langsung terhadap Hugging Face Space publik

@@ -4,13 +4,13 @@
 
 Sistem Nota Digital & Chatbot Toko Indo Telur adalah aplikasi kasir berbasis web dan layanan AI untuk membantu usaha grosir sembako Toko Indo Telur di Kota Bontang membuat nota lebih cepat, mengelola produk dan pelanggan, mencatat pergerakan stok, serta memberikan respons awal terhadap pesan pelanggan via simulator chatbot.
 
-**Dokumentasi:** [Product Requirements Document (PRD)](./PRD.md) · [Database Schema](./docs/database-schema.md) · [AI Service README](./ai-service/README.md) · [Data Science README](./data-science/README.md)
+**Dokumentasi:** [Product Requirements Document (PRD)](./PRD.md) · [Database Schema](./docs/database-schema.md) · [Chatbot Integration](./docs/chatbot-integration.md) · [AI Service README](./ai-service/README.md) · [Data Science README](./data-science/README.md)
 
 > **Catatan Status & Batasan Verifikasi:**
-> - Proyek ini adalah implementasi MVP untuk demonstrasi dan validasi, **belum dideploy ke URL publik** dan **belum untuk lingkungan produksi**.
+> - Proyek ini adalah implementasi MVP untuk demonstrasi dan validasi, **belum untuk lingkungan produksi**. **AI Service** sudah dideploy publik di Hugging Face Spaces (`https://winsencoded-toko-indo-telur-ai.hf.space`), sedangkan **Frontend & Backend Express masih berjalan lokal dan belum memiliki URL deployment publik**.
 > - **Offline:** Saat ini baru memiliki **antrean transaksi berbasis `localStorage`** pada browser saat server terputus, **bukan sistem offline-first penuh** (katalog, pelanggan, dan stok tidak berjalan offline penuh).
 > - **Integrasi AI:** Menggunakan **Google Gemini API** (`gemini-3.5-flash-lite`) dengan *factuality guard* dan *fallback* aturan sederhana berbasis kata kunci.
-> - **WhatsApp:** **Belum ada bukti integrasi WhatsApp langsung** (tidak ada webhook/konektor WhatsApp live; pengujian dilakukan melalui REST endpoint simulator).
+> - **WhatsApp:** Backend Express (`/api/chatbot/webhook`) sudah menyediakan gateway webhook Meta WhatsApp Cloud API (verifikasi token, validasi HMAC SHA-256 `X-Hub-Signature-256`, deduplikasi pesan, dan penanganan status/tipe tak didukung), Twilio Sandbox, serta mode simulator, dan telah diuji terhadap mock maupun AI Service publik. Namun, **pengiriman pesan WhatsApp live ke nomor uji nyata belum terverifikasi** karena kredensial Meta/Twilio live belum dijalankan.
 > - **Cetak Nota:** Menggunakan fungsi browser `window.print()` dengan layout struk 58 mm (`@media print`). **Pengujian pada printer fisik Bluetooth Iware ZJ-5809 belum diverifikasi** secara langsung.
 > - **Berbagi Nota:** Menggunakan **Web Share API (`navigator.share`)** dengan *fallback* salin teks ke *clipboard* atau unduh file teks `.txt`, **bukan ekspor PDF atau gambar**.
 
@@ -21,15 +21,15 @@ Sistem Nota Digital & Chatbot Toko Indo Telur adalah aplikasi kasir berbasis web
 | **Implemented** | API Produk (`/api/products`) | CRUD produk lengkap dengan validasi SKU, nama, harga non-negatif (`GET`, `POST`, `PUT`, `DELETE`). |
 | **Implemented** | API Dashboard (`/api/dashboard`) | Endpoint agregat snapshot data toko (`GET /`), CRUD pelanggan (`POST /customers`), CRUD produk dashboard dengan pengelolaan stok (`POST`, `PUT`, `DELETE /products`), pembuatan nota (`POST /receipts`), edit nota draft (`PUT /receipts/:number/draft`), pembaruan status pemenuhan (`PATCH /receipts/:number/status`), pencatatan pembayaran (`PATCH /receipts/:number/payment`), serta backup & restore (`POST /backup`, `POST /restore`). |
 | **Implemented** | Database & Migration PostgreSQL | Migration `001_initial_schema.sql` (5 tabel inti), `002_dashboard.sql` (`customers`, `dashboard_settings`, sequence invoice), `003_payment_workflow.sql` (status/metode pembayaran serta `paid_at`), dan `004_fix_payment_state_constraint.sql` (memastikan status `paid`/`partial` wajib memiliki metode pembayaran non-null). Constraint stok, trigger audit movement, dan idempotency teruji. |
-| **Implemented** | Frontend Dashboard Kasir | Antarmuka React 19 + Vite: pembuatan nota 3-langkah (pelanggan, barang, simpan), riwayat nota terfilter, ekspor CSV, manajemen produk dan pelanggan, serta antarmuka backup/restore JSON. |
+| **Implemented** | Frontend Dashboard Kasir | Antarmuka React 19 + Vite: pembuatan nota 3-langkah (pelanggan, barang, simpan), riwayat nota terfilter, ekspor CSV, manajemen produk dan pelanggan, serta antarmuka backup/restore JSON. Antarmuka pembayaran di frontend belum dihubungkan ke `PATCH /api/dashboard/receipts/:number/payment`. |
 | **Implemented** | Ekspor Riwayat CSV | Mengunduh file `.csv` riwayat nota langsung dari browser. |
-| **Implemented** | AI Intent Classification & Product Matcher | Layanan FastAPI port 8000: klasifikasi 5 kelas intent (`sapaan`, `format_pesanan`, `cek_stok`, `cek_harga`, `lainnya`) dengan model `tfidf_linear_svc` (akurasi 0.9250 pada dataset dummy internal AI), pencocokan produk toleran typo via RapidFuzz, dan saran balasan Gemini. |
+| **Implemented** | AI Intent Classification & Product Matcher | Layanan FastAPI (publik di `https://winsencoded-toko-indo-telur-ai.hf.space`): klasifikasi 5 kelas intent (`sapaan`, `format_pesanan`, `cek_stok`, `cek_harga`, `lainnya`) dengan model `tfidf_linear_svc` hasil retraining dataset handoff Data Science (`Accuracy 0.9583`, `Macro-F1 0.9599` pada 48 sampel uji terdeduplikasi; data dummy sintetis, bukan performa produksi), pencocokan produk toleran typo via RapidFuzz, dan saran balasan Gemini dengan *factuality guard*. |
+| **Partially Implemented** | Integrasi Chatbot Backend & Webhook WhatsApp (`/api/chatbot/*`) | Express terhubung ke AI Service publik, membaca katalog aktif PostgreSQL secara *read-only* (`BR-08`), mendukung toggle `auto_reply_stock_enabled`, validasi signature Meta `X-Hub-Signature-256`, deduplikasi pesan webhook, serta fallback darurat backend. Teruji dengan mock AI dan `--live` ke AI Service publik; pengiriman pesan live ke nomor WhatsApp nyata belum diuji, dan `/api/chatbot/settings` saat ini masih in-memory serta belum berautentikasi. |
 | **Partially Implemented** | Mode Offline & Sinkronisasi | Tersedia antrean nota lokal di browser (`indo-telur-receipt-queue-v1` di `localStorage`) saat request gagal; nota dapat disinkronkan manual saat online kembali. Belum mendukung penyimpanan master data offline penuh. |
 | **Partially Implemented** | Berbagi Nota Digital | Berbagi teks nota via Web Share API atau clipboard/TXT. Ekspor format PDF atau gambar belum tersedia. |
 | **Needs Testing** | Cetak Struk 58 mm | CSS print layout 58 mm tersedia; uji fisik printer Bluetooth Iware ZJ-5809 belum terverifikasi. |
-| **Planned** | Integrasi WhatsApp Langsung | Webhook resmi WhatsApp Business API / sandbox belum dihubungkan. Endpoint chatbot saat ini melayani request JSON simulator. |
 | **Planned** | Analisis Data Science Transaksi | Analisis pola transaksi riil UMKM, EDA mendalam, dan rekomendasi bisnis masih direncanakan menunggu data transaksi asli UMKM berizin. |
-| **Unverified** | Deployment Publik | Belum ada URL hosting publik terverifikasi untuk frontend, backend, maupun AI service. |
+| **Partially Implemented** | Deployment Publik | AI Service FastAPI sudah terdeploy dan terverifikasi publik di Hugging Face Spaces (`https://winsencoded-toko-indo-telur-ai.hf.space`). Frontend React dan Backend Express masih lokal dan belum memiliki URL hosting publik. |
 
 ## Teknologi yang Digunakan
 
@@ -54,19 +54,21 @@ Sistem Nota Digital & Chatbot Toko Indo Telur adalah aplikasi kasir berbasis web
 │   ├── Dockerfile          # Kontainerisasi layanan AI
 │   └── requirements.txt    # Dependensi Python AI service
 ├── backend/                # API Express & Database PostgreSQL
-│   ├── scripts/            # Script run-migrations, verify-database, test scripts
+│   ├── scripts/            # Script run-migrations, verify-database, & test scripts (products, dashboard, chatbot)
 │   ├── src/
 │   │   ├── config/         # Konfigurasi pool PostgreSQL
-│   │   ├── controllers/    # Controller produk
-│   │   ├── database/       # File migrasi SQL (001_initial_schema hingga 003_payment_workflow)
-│   │   ├── routes/         # Router Express (products, dashboard)
+│   │   ├── controllers/    # Controller produk & chatbot
+│   │   ├── database/       # File migrasi SQL (001_initial_schema hingga 004_fix_payment_state_constraint)
+│   │   ├── routes/         # Router Express (products, dashboard, chatbot)
+│   │   ├── services/       # Service chatbot (AI client, read-only catalog, webhook Meta/Twilio)
 │   │   └── server.js       # Entry point Express backend (port 3000)
 │   └── package.json        # Dependensi dan script backend
 ├── data-science/           # Eksperimen data dummy & baseline evaluasi
-│   ├── data/               # dataset_intent_dummy.csv (250 baris) & products_dummy.csv
+│   ├── data/               # dataset_intent_dummy.csv (250 baris, dataset latih aktif AI) & products_dummy.csv
 │   ├── evaluasi_intent.py  # Script validasi dataset & baseline TF-IDF + Naive Bayes
 │   └── README.md           # Dokumentasi data science
 ├── docs/                   # Dokumentasi teknis pendukung
+│   ├── chatbot-integration.md # Kontrak integrasi Express <-> AI Service & webhook WhatsApp
 │   └── database-schema.md  # Dokumentasi skema database, ERD, dan aturan audit stok
 ├── frontend/               # Aplikasi web React + Vite
 │   ├── src/                # Komponen kasir (ReceiptPage.jsx, App.jsx, dashboardApi.js)
@@ -143,14 +145,14 @@ Pilihan di bawah mengikuti Project Plan; komponen yang belum diputuskan **tidak 
 | --- | --- | --- |
 | Frontend web | React | Pilihan tim |
 | Data Science | Python, Pandas | Pilihan tim |
-| Model AI | Model klasifikasi maksud pesan yang dilatih dari data yang diizinkan/dummy | Dalam perencanaan |
-| Gen AI | API model proprietary untuk menyusun saran balasan | Penyedia belum dipilih |
-| REST API AI | **FastAPI atau Flask** | Pilih salah satu saat implementasi |
-| Backend aplikasi | Node.js + Express | API produk, pelanggan, nota, backup, dan pengiriman ulang nota tersedia di dashboard lokal |
-| Database online | PostgreSQL + `pg` untuk produk, stok, transaksi, dan sinkronisasi | Skema initial dan migration sudah diterapkan |
-| Penyimpanan offline | Penyimpanan lokal browser dan berkas cadangan | Implementasi teknis belum diputuskan |
-| Deployment | Hosting publik untuk web dan API | Penyedia/URL belum tersedia |
-| Integrasi chat | WhatsApp nomor uji/sandbox | Bergantung izin dan akses layanan |
+| Model AI | Model klasifikasi maksud pesan yang dilatih dari data dummy handoff DS | `tfidf_linear_svc` (scikit-learn) terlatih dari `dataset_intent_dummy.csv` |
+| Gen AI | API model proprietary untuk menyusun saran balasan | Google Gemini API (`gemini-3.5-flash-lite`) dengan *factuality guard* & fallback aturan |
+| REST API AI | **FastAPI** | Diimplementasikan di `ai-service/` dan terdeploy publik di Hugging Face Spaces |
+| Backend aplikasi | Node.js + Express | API produk, pelanggan, nota, pembayaran, backup, sinkronisasi, dan chatbot/webhook tersedia |
+| Database online | PostgreSQL + `pg` untuk produk, stok, transaksi, dan sinkronisasi | Skema initial dan migration `001`–`004` sudah diterapkan |
+| Penyimpanan offline | `localStorage` browser (`indo-telur-receipt-queue-v1`) dan berkas cadangan JSON v2 | Antrean transaksi offline tersedia; offline-first katalog penuh belum diimplementasikan |
+| Deployment | Hosting publik untuk web dan API | AI Service publik di `https://winsencoded-toko-indo-telur-ai.hf.space`; frontend & backend masih lokal |
+| Integrasi chat | WhatsApp nomor uji/sandbox & simulator | Webhook Express (`/api/chatbot/webhook`) tersedia untuk Meta Cloud API (`X-Hub-Signature-256`) & Twilio; live nomor uji belum diuji |
 | Printer | Iware ZJ-5809, kertas 58 mm | Kompatibilitas web–Bluetooth perlu diuji |
 
 ### Rancangan arsitektur
@@ -262,23 +264,31 @@ Pengujian yang sudah dapat dijalankan dan diverifikasi di repository ini:
    cd backend
    npm.cmd run test:dashboard
    ```
-   *Menguji skema terisolasi untuk pembuatan pelanggan, produk dashboard, stok atomik, idempotensi nota draft/ready, status delivered, sinkronisasi, dan backup/restore.*
+   *Menguji skema terisolasi untuk pembuatan pelanggan, produk dashboard, stok atomik, idempotensi nota draft/ready, status delivered, pembayaran cash/transfer, sinkronisasi, dan backup/restore.*
 
-4. **Linting & Build Frontend (`frontend/`):**
+4. **Integration Test Chatbot & Webhook Security (`backend/`):**
+   ```powershell
+   cd backend
+   npm.cmd run test:chatbot
+   node scripts/test-chatbot-api.js --live
+   ```
+   *`test:chatbot` menguji endpoint `/api/chatbot/*` dengan mock AI server dan skema PostgreSQL terisolasi (read-only catalog `BR-08`, validasi input, toggle `auto_reply_stock_enabled`, fallback darurat backend, verifikasi `GET /webhook`, validasi signature Meta `X-Hub-Signature-256`, deduplikasi pesan, event status/tipe tak didukung, Twilio, dan simulator). `--live` menjalankan skenario yang sama terhadap AI Service publik di Hugging Face Spaces.*
+
+5. **Linting & Build Frontend (`frontend/`):**
    ```powershell
    cd frontend
    npm.cmd run lint      # Oxlint
    npm.cmd run build     # Vite production build
    ```
 
-5. **AI Service Test Suite (`ai-service/`):**
+6. **AI Service Test Suite (`ai-service/`):**
    ```powershell
    cd ai-service
    pytest -v
    ```
    *Menguji seluruh endpoint (`/ai/health`, `/ai/predict-intent`, `/ai/suggest-reply`, `/ai/chatbot/respond`), normalisasi teks, factuality guard Gemini, simulasi fallback, dan product matcher.*
 
-6. **Evaluasi Baseline Intent Data Science (`data-science/`):**
+7. **Evaluasi Baseline Intent Data Science (`data-science/`):**
    ```powershell
    python data-science/evaluasi_intent.py
    ```
@@ -310,8 +320,15 @@ Pengujian yang sudah dapat dijalankan dan diverifikasi di repository ini:
 | `PATCH` | `/api/dashboard/receipts/:number/payment` | Catat pembayaran `cash` atau `transfer` untuk nota `delivered` yang `unpaid`; retry dengan metode sama mengembalikan pembayaran yang sama tanpa mengubah `paid_at`, sedangkan metode berbeda ditolak. |
 | `POST` | `/api/dashboard/backup` | Unduh cadangan JSON produk, pelanggan, nota, dan stok terkini |
 | `POST` | `/api/dashboard/restore` | Pulihkan cadangan JSON ke database kosong |
+| `GET` | `/api/chatbot/health` | Memeriksa koneksi Express ke AI Service dan status konfigurasi non-rahasia |
+| `GET` | `/api/chatbot/settings` | Membaca status toggle `auto_reply_stock_enabled` (in-memory) |
+| `PUT` | `/api/chatbot/settings` | Mengubah toggle jawaban stok otomatis (`auto_reply_stock_enabled`) |
+| `POST` | `/api/chatbot/predict-intent` | Validasi pesan dan meneruskan prediksi intent ke AI Service |
+| `POST` | `/api/chatbot/respond` | Membaca produk aktif PostgreSQL secara *read-only*, memanggil AI Service, dan menyediakan fallback darurat backend |
+| `GET` | `/api/chatbot/webhook` | Verifikasi webhook Meta WhatsApp Cloud API (`hub.verify_token` & `hub.challenge`) |
+| `POST` | `/api/chatbot/webhook` | Menerima payload webhook Meta (dengan validasi `X-Hub-Signature-256` & deduplikasi), Twilio, atau simulator |
 
-### AI Service FastAPI (Port 8000)
+### AI Service FastAPI (Port 8000 / Publik: `https://winsencoded-toko-indo-telur-ai.hf.space`)
 
 | Method | Endpoint | Fungsi |
 | --- | --- | --- |
@@ -324,23 +341,27 @@ Pengujian yang sudah dapat dijalankan dan diverifikasi di repository ini:
 
 ## Status Dataset & Model AI
 
-1. **Dataset AI Service (`ai-service/data/intent_dataset_dummy.csv`):**
-   - Berisi **202 baris mentah** yang menghasilkan **200 baris unik** setelah normalisasi dan deduplikasi (40 baris seimbang per kelas intent).
-   - Menghasilkan model terbaik **`tfidf_linear_svc`** dengan **Accuracy 0.9250** dan **Macro-F1 0.9229** pada test set terpisah (40 sampel).
-2. **Dataset Data Science (`data-science/data/dataset_intent_dummy.csv`):**
-   - Berisi **250 pesan dummy** (50 baris per kelas intent) yang divalidasi oleh `evaluasi_intent.py` menghasilkan baseline Accuracy dan Macro-F1 sebesar **0.86**.
-   - **Catatan Handoff:** Nilai 0.925 dan 0.86 **tidak boleh dibandingkan langsung** karena ukuran dataset, pemisahan data, dan metodologi eksperimen berbeda. Model aktif pada AI Service saat ini **belum dilatih ulang (retrain)** dengan dataset Data Science 250 baris tersebut.
+1. **Model Aktif AI Service (`ai-service/artifacts/evaluation_report.json`) — Retrained dengan Dataset Handoff Data Science:**
+   - Dilatih dari `data-science/data/dataset_intent_dummy.csv`: **250 baris mentah** menghasilkan **238 baris unik** setelah normalisasi teks & deduplikasi (`0` konflik label), lalu dibagi stratified **80/20** (`random_state = 42`) menjadi **190 sampel latih** dan **48 sampel uji**.
+   - Perbandingan 3 kandidat pipeline pada test set identik (48 sampel):
+     - **`tfidf_linear_svc` (Terpilih):** Test Accuracy **`0.9583`**, Test Macro-F1 **`0.9599`** (5-Fold CV train: Accuracy `0.9211 ± 0.0471`, Macro-F1 `0.9203 ± 0.0477`, latensi rata-rata `7.2205 ms/pesan`).
+     - `tfidf_logreg`: Test Accuracy `0.9375`, Test Macro-F1 `0.9366` (CV Macro-F1 `0.9103 ± 0.0460`).
+     - `tfidf_multinomial_nb`: Test Accuracy `0.8542`, Test Macro-F1 `0.8526` (CV Macro-F1 `0.8403 ± 0.0421`).
+   - Dataset dummy internal Pekan 1 (`ai-service/data/intent_dataset_dummy.csv`, **202 baris mentah** / **200 unik**) tetap disimpan sebagai data uji lokal tambahan.
+2. **Evaluasi Baseline Standalone Data Science (`data-science/evaluasi_intent.py`):**
+   - Mengevaluasi **250 baris** `data-science/data/dataset_intent_dummy.csv` (split 80/20 menjadi 200 latih / 50 uji) dengan baseline TF-IDF + Naive Bayes, memperoleh Accuracy **`0.86`** dan Macro-F1 **`0.86`**.
+   - **Catatan Perbandingan & Batasan:** Angka AI Service (`0.9583` / `0.9599`) dan baseline Data Science (`0.86`) **tidak boleh dibandingkan langsung** karena prapemrosesan/deduplikasi (238 vs 250 baris), ukuran split uji (48 vs 50 sampel), ekstraksi fitur, dan algoritmanya berbeda. Seluruh evaluasi memakai dataset dummy sintetis tanpa PII dan **bukan klaim performa produksi** maupun kinerja bisnis nyata UMKM.
 
 ---
 
 ## Roadmap Pengembangan Berikutnya
 
 1. **Pengujian Fisik Printer Thermal:** Verifikasi koneksi Bluetooth dan hasil cetakan nota 58 mm pada printer fisik Iware ZJ-5809.
-2. **Integrasi Webhook WhatsApp:** Membangun gateway / webhook resmi WhatsApp Business API atau sandbox untuk menghubungkan chat masuk ke endpoint `/ai/chatbot/respond`.
-3. **Penyempurnaan Offline Mode:** Mengembangkan sinkronisasi dua arah offline-first penuh menggunakan IndexedDB dan Service Worker agar katalog produk dan pelanggan tetap dapat dibuka saat offline.
-4. **Analisis Data Transaksi UMKM:** Melakukan analisis eksploratori (EDA) dan pemodelan data transaksi riil dari Toko Indo Telur setelah persetujuan data diperoleh.
-5. **Retraining Model AI:** Melakukan proses handoff formal dataset dari tim Data Science ke tim AI Service untuk retraining model klasifikasi intent.
-6. **Keamanan & Deployment Publik:** Mengonfigurasi variabel autentikasi API (`AI_SERVICE_API_KEY`), CORS ketat, serta melakukan deployment publik frontend, backend, dan AI service dengan HTTPS.
+2. **Pengujian Live WhatsApp & Hardening Settings:** Melakukan uji live webhook dengan kredensial nomor uji Meta WhatsApp Cloud API / Twilio, memindahkan state `auto_reply_stock_enabled` dan deduplikasi dari memori ke PostgreSQL, serta menambahkan autentikasi admin pada `/api/chatbot/settings`.
+3. **Integrasi Pembayaran Frontend:** Menghubungkan antarmuka kasir frontend dengan endpoint `PATCH /api/dashboard/receipts/:number/payment`.
+4. **Penyempurnaan Offline Mode:** Mengembangkan sinkronisasi dua arah offline-first penuh menggunakan IndexedDB dan Service Worker agar katalog produk dan pelanggan tetap dapat dibuka saat offline.
+5. **Analisis Data Transaksi UMKM:** Melakukan analisis eksploratori (EDA) dan evaluasi ulang model bila data transaksi/percakapan riil UMKM yang berizin tersedia.
+6. **Deployment Publik Frontend & Backend:** Menyiapkan hosting publik HTTPS untuk frontend React dan backend Express (AI Service sudah aktif di Hugging Face Spaces) serta mengonfigurasi `AI_SERVICE_API_KEY`, `WHATSAPP_APP_SECRET`, dan CORS ketat.
 
 ## Tim
 
