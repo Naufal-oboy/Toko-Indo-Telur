@@ -7,8 +7,47 @@ Bagian Data Science untuk Capstone Project Asah 2026 (Tim A26-CS201): dataset in
 > **Penting:** Analisis data transaksi riil UMKM, pola musiman penjualan, dan rekomendasi bisnis berbasis transaksi **belum selesai/belum dilakukan** karena dataset transaksi asli Toko Indo Telur belum tersedia dalam repository ini.
 
 ---
+## 1. Masalah UMKM, Peran Data, dan Pertanyaan Bisnis
 
-## 1. Isi Folder & Struktur Data
+### 1.1 Masalah UMKM
+Toko Indo Telor adalah usaha grosir sembako di Bontang. Pesanan pelanggan
+(umumnya pemilik toko sembako dan penjual eceran) masuk lewat WhatsApp dan
+diantar dalam 2 sampai 5 hari. Nota masih ditulis manual oleh satu orang.
+Saat chat pesanan ramai, sebagian chat terabaikan, dan nota baru dibuat
+mepet saat pengantaran sehingga pelanggan menunggu.
+
+### 1.2 Peran Data dalam Solusi
+
+| Bagian solusi | Peran data | Data yang dipakai |
+| --- | --- | --- |
+| Balasan otomatis chatbot WhatsApp | Melatih dan menguji klasifikasi maksud pesan (intent) | `dataset_intent_dummy.csv` |
+| Cek stok dan harga lewat chatbot | Memastikan produk yang disebut pelanggan dikenali sistem | `products_dummy.csv`, `dataset_intent_dummy.csv` |
+| Pembuatan nota dan pengaturan stok | Memahami produk dan pola pesanan untuk prioritas fitur | Data nota (menunggu nota lama dari pemilik) |
+
+### 1.3 Pertanyaan Bisnis
+
+**Dijawab dengan data yang sudah ada:**
+
+| No | Pertanyaan | Masalah yang dituju | Dijawab di |
+| --- | --- | --- | --- |
+| 1 | Seberapa akurat klasifikasi intent membedakan 5 jenis pesan, dan kelas mana yang paling sering salah? | Chat terabaikan | Bagian evaluasi baseline |
+| 2 | Pola pesan apa yang paling sering salah diklasifikasikan, dan perbaikan dataset apa yang diperlukan? | Chat terabaikan | Analisis kesalahan |
+| 3 | Apakah produk yang disebut di pesan sudah tercakup di daftar produk? | Chatbot cek stok/harga | [setelah dicek] |
+
+**Menunggu data nota:**
+
+| No | Pertanyaan | Masalah yang dituju |
+| --- | --- | --- |
+| 4 | Produk apa yang paling sering muncul di nota, dan berapa rata-rata item serta nilai per nota? | Nota manual lambat |
+| 5 | Produk mana yang berisiko habis lebih dulu berdasarkan laju penjualan dan stok? | Stok tidak sinkron |
+
+Pertanyaan 4-5 akan dijawab setelah nota lama dari pemilik diterima dan
+dianonimkan. Jika nota tidak tersedia, dijawab dengan data dummy berlabel
+sebagai demonstrasi metode.
+
+---
+
+## 2. Isi Folder & Struktur Data
 
 | File | Baris Data | Deskripsi |
 | --- | --- | --- |
@@ -18,7 +57,7 @@ Bagian Data Science untuk Capstone Project Asah 2026 (Tim A26-CS201): dataset in
 
 ---
 
-## 2. Kelas Intent & Aturan Pelabelan
+## 3. Kelas Intent & Aturan Pelabelan
 
 Dataset intent dikelompokkan ke dalam **5 kelas intent**:
 
@@ -37,7 +76,7 @@ Pesan yang diawali salam tetapi memuat pesan inti dilabeli menurut intinya. Cont
 
 ---
 
-## 3. Data Dictionary
+## 4. Data Dictionary
 
 ### A. `data/dataset_intent_dummy.csv`
 
@@ -60,7 +99,7 @@ Pesan yang diawali salam tetapi memuat pesan inti dilabeli menurut intinya. Cont
 
 ---
 
-## 4. Proses Validasi Dataset & Cara Menjalankan
+## 5. Proses Validasi Dataset & Cara Menjalankan
 
 Script `evaluasi_intent.py` dirancang tanpa dependensi eksternal (hanya membutuhkan Python 3 standar):
 
@@ -77,7 +116,7 @@ Sebelum melatih model, script menjalankan 3 asersi integritas data:
 
 ---
 
-## 5. Hasil Evaluasi Baseline Model (`TC-09` PRD)
+## 6. Hasil Evaluasi Baseline Model (`TC-09` PRD)
 
 Evaluasi dijalankan pada tanggal 26 November 2026 dengan konfigurasi:
 - Total data: **250 baris** (tanpa data kosong, tanpa duplikat, label terverifikasi).
@@ -97,7 +136,7 @@ Dari 50 sampel data uji, terdapat 7 pesan yang salah diprediksi oleh kedua konfi
 
 ---
 
-## 6. Hubungan dengan Folder `ai-service/` & Alur Handoff
+## 7. Hubungan dengan Folder `ai-service/` & Alur Handoff
 
 - **Perbedaan Dataset:** Folder `ai-service/` menggunakan dataset internal dummy awal sebanyak **202 baris mentah (200 setelah deduplikasi)** dan menghasilkan metrik evaluasi accuracy 0.9250 / macro-F1 0.9229 dengan model `tfidf_linear_svc`.
 - **Larangan Perbandingan Langsung:** Angka **0.86** (baseline DS 250 baris) dan **0.925** (model AI 200 baris) **tidak boleh dibandingkan langsung** karena dataset, jumlah sampel, serta algoritma pembandingnya berbeda.
@@ -110,7 +149,7 @@ Dari 50 sampel data uji, terdapat 7 pesan yang salah diprediksi oleh kedua konfi
 
 ---
 
-## 7. Batasan & Rekomendasi Pekerjaan Data Science Selanjutnya
+## 8. Batasan & Rekomendasi Pekerjaan Data Science Selanjutnya
 
 1. **Keterbatasan Data Dummy:** Seluruh kalimat ditulis secara sintetis dari sumber internal, sehingga ragam bahasa percakapan, slang Bontang, dan variasi singkatan lokal masih terbatas.
 2. **Ketiadaan Data Transaksi:** Dataset `products_dummy.csv` hanya berisi 8 produk contoh dan belum ada dataset histori penjualan nyata UMKM di folder ini.
