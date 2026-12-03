@@ -1,6 +1,9 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import './ReceiptPage.css'
+import { ProfileAvatar, ProfileDialog, readDashboardProfile, saveDashboardProfile } from './DashboardProfile.jsx'
 import { dashboardRequest, readReceiptQueue, saveReceiptQueue } from './dashboardApi.js'
+import { readOfflineCatalog, saveOfflineCatalog } from './offlineCatalog.js'
 
 
 const historyStatuses = {
@@ -8,6 +11,12 @@ const historyStatuses = {
   ready: 'Siap',
   delivered: 'Diantar',
 }
+
+const itemUnitFilters = [
+  ['all', 'Semua'], ['dus', 'Dus'], ['pcs', 'Pcs'],
+  ['karung', 'Karung'], ['renceng', 'Renceng'], ['other', 'Lainnya'],
+]
+const commonItemUnits = new Set(['dus', 'pcs', 'karung', 'renceng'])
 
 function historyDate(daysAgo = 0) {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Makassar' }).format(new Date(Date.now() - daysAgo * 86400000))
@@ -47,6 +56,11 @@ const icons = {
   truck: 'M2 4h12v13H2zM14 8h4l4 5v4h-8M8 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0zm12 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0z',
   egg: 'M12 2c4 0 8 7 8 12a8 8 0 1 1-16 0c0-5 4-12 8-12z',
   grain: 'M3 21 20 4M8 16c-4 0-5-3-2-6 3 0 4 3 2 6zm0 0c0 4 3 5 6 2 0-3-3-4-6-2zm5-5c-4 0-5-3-2-6 3 0 4 3 2 6zm0 0c0 4 3 5 6 2 0-3-3-4-6-2zm4-4c-1-3 1-5 5-5 0 4-2 6-5 5z',
+  candy: 'M7 15a5 5 0 0 1 0-7l3-3a5 5 0 0 1 7 7l-3 3a5 5 0 0 1-7 0zM6 13l-4 1 2 3v3l4-4M16 5l4-2v3l2 2-4 1M9 6l3 10M12 4l3 10',
+  bread: 'M3 14a2 2 0 0 1 0-4l4-4 5-2 5 2 4 4a2 2 0 0 1 0 4l-3 1-2 4-4 1-4-1-2-4zM7 6l1 9M17 6l-1 9M3 14l5 1m8 0 5-1',
+  noodles: 'M3 12h18a9 9 0 0 1-5 8H8a9 9 0 0 1-5-8zM8 9c-3-2 2-3 0-5m4 5c-3-2 2-3 0-5m4 5c-3-2 2-3 0-5',
+  coffee: 'M3 8h13v7a5 5 0 0 1-5 5H8a5 5 0 0 1-5-5zM16 9h2a3.5 3.5 0 0 1 0 7h-2M6 3v2m4-2v2m4-2v2',
+  bottle: 'M8 3h8m-7 0v4l-2 3v10a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V10l-2-3V3M7 13c4-3 6 3 10 0',
 }
 
 const thousands = new Intl.NumberFormat('id-ID')
@@ -60,6 +74,38 @@ function Icon({ name }) {
       <path d={icons[name]} />
     </svg>
   )
+}
+
+function ActionIcon({ name, loading }) {
+  return loading ? <span className="nota-button-spinner" aria-hidden="true" /> : <Icon name={name} />
+}
+
+const toastIcons = { success: 'syncOk', error: 'syncPending', warning: 'clock' }
+
+function OperationToast({ notification, dismiss }) {
+  const popover = useRef(null)
+
+  useEffect(() => {
+    const element = popover.current
+    if (element?.showPopover) {
+      if (element.matches(':popover-open')) element.hidePopover()
+      element.showPopover()
+    }
+    const timer = window.setTimeout(() => dismiss(null), notification.type === 'success' ? 4500 : 7500)
+    return () => window.clearTimeout(timer)
+  }, [notification, dismiss])
+
+  const toast = (
+    <aside ref={popover} popover="manual" className={'nota-toast nota-toast-' + notification.type}>
+      <Icon name={toastIcons[notification.type]} />
+      <div role={notification.type === 'error' ? 'alert' : 'status'}>
+        <strong>{notification.title}</strong>
+        {notification.detail && <p>{notification.detail}</p>}
+      </div>
+      <button type="button" aria-label="Tutup notifikasi" onClick={() => dismiss(null)}>×</button>
+    </aside>
+  )
+  return notification.dialog ? createPortal(toast, notification.dialog) : toast
 }
 
 function downloadFile(name, blob) {
@@ -96,7 +142,7 @@ const historyPeriods = [
 const shortHistoryDate = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Makassar' })
 const longHistoryDate = new Intl.DateTimeFormat('id-ID', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Asia/Makassar' })
 
-function ReceiptHistory({ receipts, openReceipt }) {
+function ReceiptHistory({ receipts, openReceipt, exportHistory, busy, exporting }) {
   const [query, setQuery] = useState('')
   const [date, setDate] = useState('')
   const [period, setPeriod] = useState('all')
@@ -116,7 +162,10 @@ function ReceiptHistory({ receipts, openReceipt }) {
     <>
       <div className="nota-heading nota-history-heading">
         <div><h1>Riwayat nota</h1><p>{receipts.length} nota tercatat</p></div>
-        <button className="nota-primary nota-export" disabled={!visible.length} onClick={() => exportReceipts(visible)}><Icon name="download" /> Ekspor CSV</button>
+        <button className="nota-primary nota-export" disabled={!visible.length || busy}
+          aria-busy={exporting} onClick={() => exportHistory(visible)}>
+          <ActionIcon name="download" loading={exporting} /> {exporting ? 'Mengekspor CSV…' : 'Ekspor CSV'}
+        </button>
       </div>
       <section className="nota-order-panel nota-history-filters" aria-label="Filter riwayat">
         <div className="nota-history-search">
@@ -207,7 +256,7 @@ function ItemRows({ items, remove }) {
   ))
 }
 
-function Sidebar({ view, setView, pendingCount }) {
+function Sidebar({ view, setView, pendingCount, profile }) {
   const [expanded, setExpanded] = useState(false)
   const menus = [
     ['new', 'receipt', 'Nota baru'], ['history', 'history', 'Riwayat'],
@@ -219,7 +268,7 @@ function Sidebar({ view, setView, pendingCount }) {
     <aside className={'nota-sidebar' + (expanded ? ' nota-menu-expanded' : '')}>
       <a className="nota-brand" href="/nota-baru">
         <span className="nota-logo" aria-hidden="true"><i /></span>
-        <span><strong>Indo Telur</strong><small>Nota digital</small></span>
+        <span><strong>{profile.sidebarTitle}</strong>{profile.sidebarSubtitle && <small>{profile.sidebarSubtitle}</small>}</span>
       </a>
       <button type="button" className="nota-menu-toggle" aria-expanded={expanded} aria-controls="nota-navigation" onClick={() => setExpanded(!expanded)}>
         <span aria-hidden="true">{expanded ? '×' : '☰'}</span> Menu
@@ -241,8 +290,11 @@ function Sidebar({ view, setView, pendingCount }) {
 }
 
 export default function ReceiptPage({ initialView = 'new' }) {
+  const [profile, setProfile] = useState(readDashboardProfile)
+  const [editingProfile, setEditingProfile] = useState(false)
   const [directory, setDirectory] = useState([])
   const [items, setItems] = useState([])
+  const [customUnits, setCustomUnits] = useState([])
   const [view, setView] = useState(initialView)
   const [query, setQuery] = useState('')
   const [adding, setAdding] = useState(false)
@@ -254,21 +306,44 @@ export default function ReceiptPage({ initialView = 'new' }) {
   const queueRef = useRef(queue)
   const [receiptNumber, setReceiptNumber] = useState(null)
   const [editingDraft, setEditingDraft] = useState(null)
+  const [reviewingQueued, setReviewingQueued] = useState(null)
+  const [draftStockNotice, setDraftStockNotice] = useState(null)
+  const historySelection = useRef(null)
   const [lastBackup, setLastBackup] = useState('')
   const [lastSync, setLastSync] = useState('')
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
-  const [operationError, setOperationError] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [isOnline, setIsOnline] = useState(() => navigator.onLine)
+  const [catalogAt, setCatalogAt] = useState(null)
+  const [cacheError, setCacheError] = useState(false)
+  const catalogLoaded = useRef(false)
+  const [notification, setNotification] = useState(null)
+  const [activeOperation, setActiveOperation] = useState(null)
+  const busy = activeOperation !== null
   const inProgress = useRef(false)
   const [notice, setNotice] = useState('')
   const [itemQuery, setItemQuery] = useState('')
-  const [category, setCategory] = useState('Semua')
+  const [unitFilter, setUnitFilter] = useState('all')
   const [saveAs, setSaveAs] = useState('ready')
 
-  function applySnapshot(data) {
+  function notify(type, title, detail) {
+    const dialog = type === 'error' ? document.querySelector('.nota-page dialog[open]') : null
+    setNotification({ type, title, detail, dialog })
+  }
+
+  function saveProfile(values) {
+    saveDashboardProfile(values)
+    setProfile(values)
+    notify('success', 'Pengaturan profil disimpan.')
+  }
+
+  async function applySnapshot(data) {
+    const capturedAt = new Date().toISOString()
+    catalogLoaded.current = true
+    setCatalogAt(capturedAt)
     setDirectory(data.customers)
     setItems(data.items)
+    setCustomUnits(data.productUnits ?? [])
     setReceipts(data.receipts)
     setLastBackup(data.lastBackup ? formatBackupDate(new Date(data.lastBackup)) : 'Belum ada backup')
     setLastSync(data.lastSync ? formatBackupDate(new Date(data.lastSync)) : '')
@@ -276,14 +351,35 @@ export default function ReceiptPage({ initialView = 'new' }) {
     const sentIds = new Set(data.receipts.map((receipt) => receipt.clientId))
     const remaining = queueRef.current.filter(({ payload }) => !sentIds.has(payload.clientId))
     if (remaining.length !== queueRef.current.length) updateQueue(remaining)
+    try {
+      await saveOfflineCatalog({ customers: data.customers, items: data.items, productUnits: data.productUnits ?? [], capturedAt })
+      setCacheError(false)
+    } catch {
+      setCacheError(true)
+    }
   }
 
   async function refresh(signal) {
     try {
-      const data = await dashboardRequest('', 'GET', undefined, signal)
-      if (!signal?.aborted) applySnapshot(data)
+      const timeout = AbortSignal.timeout(6000)
+      const data = await dashboardRequest('', 'GET', undefined, signal ? AbortSignal.any([signal, timeout]) : timeout)
+      if (!signal?.aborted) {
+        await applySnapshot(data)
+        return data
+      }
     } catch (error) {
-      if (!signal?.aborted) setLoadError(error.message)
+      if (signal?.aborted) return
+      setLoadError(error.message)
+      if (!catalogLoaded.current) {
+        const cached = await readOfflineCatalog().catch(() => null)
+        if (!signal?.aborted && !catalogLoaded.current && cached) {
+          catalogLoaded.current = true
+          setDirectory(cached.customers)
+          setItems(cached.items)
+          setCustomUnits(cached.productUnits ?? [])
+          setCatalogAt(cached.capturedAt)
+        }
+      }
     } finally {
       if (!signal?.aborted) setLoading(false)
     }
@@ -292,7 +388,20 @@ export default function ReceiptPage({ initialView = 'new' }) {
   useEffect(() => {
     const controller = new AbortController()
     refresh(controller.signal)
-    return () => controller.abort()
+    function online() {
+      setIsOnline(true)
+      refresh(controller.signal)
+    }
+    function offline() {
+      setIsOnline(false)
+    }
+    window.addEventListener('online', online)
+    window.addEventListener('offline', offline)
+    return () => {
+      controller.abort()
+      window.removeEventListener('online', online)
+      window.removeEventListener('offline', offline)
+    }
   }, [])
 
   function updateQueue(entries) {
@@ -301,20 +410,19 @@ export default function ReceiptPage({ initialView = 'new' }) {
     setQueue(entries)
   }
 
-  async function mutate(action) {
+  async function mutate(action, failureMessage, operation = 'update') {
     if (inProgress.current) return false
     inProgress.current = true
-    setBusy(true)
-    setOperationError('')
+    setActiveOperation(operation)
     try {
       await action()
       return true
     } catch (error) {
-      setOperationError(error.message)
+      notify('error', failureMessage, error.message)
       return false
     } finally {
       inProgress.current = false
-      setBusy(false)
+      setActiveOperation(null)
     }
   }
 
@@ -328,30 +436,33 @@ export default function ReceiptPage({ initialView = 'new' }) {
   const pendingCount = receipts.filter((receipt) => syncStatus(receipt) !== 'success').length
   const availableItems = items.filter((item) => !item.archived)
   const activeReceipt = receipts.find((receipt) => receipt.number === receiptNumber)
-  const categories = ['Semua', ...new Set(availableItems.map(({ category }) => category))]
-  const visibleItems = availableItems.filter((item) =>
-    (category === 'Semua' || category === item.category) &&
-    item.name.toLocaleLowerCase('id-ID').includes(itemQuery.trim().toLocaleLowerCase('id-ID')),
-  )
+  const searchItem = itemQuery.trim().toLocaleLowerCase('id-ID')
+  const visibleItems = availableItems.filter((item) => {
+    const unit = item.unit.trim().toLocaleLowerCase('id-ID')
+    const matchesUnit = unitFilter === 'all' || (unitFilter === 'other' ? !commonItemUnits.has(unit) : unit === unitFilter)
+    return matchesUnit && item.name.toLocaleLowerCase('id-ID').includes(searchItem)
+  })
   const selectedItems = availableItems
     .map((item) => ({ ...item, quantity: readQuantity(quantities, itemKey(item)) }))
     .filter(({ quantity }) => quantity > 0)
   const total = selectedItems.reduce((sum, item) => sum + subtotal(item), 0)
 
   function openView(nextView) {
+    historySelection.current = null
     setReceiptNumber(null)
     setEditingDraft(null)
+    setReviewingQueued(null)
+    setDraftStockNotice(null)
     setView(nextView)
     setQuery('')
     setAdding(false)
     setNotice('')
-    setOperationError('')
     window.scrollTo(0, 0)
     if (nextView !== 'customers') {
       setStep(0)
       setQuantities({})
       setItemQuery('')
-      setCategory('Semua')
+      setUnitFilter('all')
       setSaveAs('ready')
     }
   }
@@ -368,24 +479,69 @@ export default function ReceiptPage({ initialView = 'new' }) {
     window.scrollTo(0, 0)
   }
 
-  function openHistoryReceipt(number) {
-    const receipt = receipts.find((entry) => entry.number === number)
+  function reviewQueuedReceipt(receipt) {
+    const entry = queue.find((entry) => entry.receipt.number === receipt.number)
+    if (!entry?.receipt.failed) return
+    openView('new')
+    chooseCustomer(receipt.customer)
+    setReviewingQueued(entry)
+    setSaveAs(receipt.status)
+    const adjusted = adjustDraftStock(receipt.quantities, items, receipt.lines)
+    setQuantities(adjusted.quantities)
+    setDraftStockNotice(adjusted)
+    setNotice('Tinjau kembali nota ' + receipt.number + ' sebelum dikirim. Harga mengikuti katalog saat ini.')
+  }
+
+  async function openHistoryReceipt(number) {
+    const selection = Symbol()
+    historySelection.current = selection
+    let receipt = receipts.find((entry) => entry.number === number)
+    if (receipt?.local && receipt.failed) {
+      reviewQueuedReceipt(receipt)
+      return
+    }
     if (receipt?.status !== 'draft') {
       showReceipt(number)
       return
+    }
+
+    let catalog = items
+    let stockVerified = false
+    if (!receipt.local) {
+      let snapshot
+      try {
+        snapshot = await dashboardRequest('', 'GET', undefined, AbortSignal.timeout(6000))
+      } catch {
+        // The draft can still be opened with the last loaded catalog.
+      }
+      if (historySelection.current !== selection) return
+      if (snapshot) {
+        await applySnapshot(snapshot)
+        if (historySelection.current !== selection) return
+        receipt = snapshot.receipts.find((entry) => entry.number === number)
+        if (!receipt) {
+          notify('error', 'Nota tidak ditemukan.', number)
+          return
+        }
+        if (receipt.status !== 'draft') {
+          showReceipt(number)
+          return
+        }
+        catalog = snapshot.items
+        stockVerified = true
+      }
     }
 
     openView('new')
     chooseCustomer(receipt.customer)
     setEditingDraft(receipt)
     setSaveAs('draft')
-    setQuantities(receipt.quantities ?? {})
-    const unavailable = Object.entries(receipt.quantities ?? {}).some(([key, quantity]) =>
-      quantity > 0 && !availableItems.some((item) => itemKey(item) === key),
-    )
+    const adjusted = adjustDraftStock(receipt.quantities, catalog, receipt.lines)
+    setQuantities(adjusted.quantities)
+    setDraftStockNotice(adjusted)
     if (receipt.local) setNotice('Sinkronkan draft ini sebelum menyimpan perubahan.')
     else setNotice('Melanjutkan draft ' + number + '. Harga mengikuti katalog saat ini.' +
-      (unavailable ? ' Barang yang sudah tidak aktif tidak ditampilkan.' : ''))
+      (stockVerified ? '' : ' Stok terbaru belum bisa diperiksa.'))
   }
 
   async function addCustomer(event) {
@@ -394,14 +550,17 @@ export default function ReceiptPage({ initialView = 'new' }) {
     const name = form.get('name').trim()
     const owner = form.get('owner').trim()
     const area = form.get('area').trim()
-    if (!name) return
+    if (!name) {
+      notify('error', 'Pelanggan gagal ditambahkan.', 'Isi nama toko.')
+      return
+    }
     await mutate(async () => {
       await dashboardRequest('/customers', 'POST', { name, owner, area, phone: form.get('phone').trim() })
       await refresh()
       setQuery('')
       setAdding(false)
-      setNotice('Pelanggan ' + name + ' berhasil ditambahkan.')
-    })
+      notify('success', 'Pelanggan berhasil ditambahkan.', name)
+    }, 'Pelanggan gagal ditambahkan.')
   }
 
   async function saveReceipt() {
@@ -410,76 +569,148 @@ export default function ReceiptPage({ initialView = 'new' }) {
       const items = lines.map(({ key, quantity, price }) => ({ key, quantity, price }))
       if (editingDraft) {
         if (editingDraft.local) throw new Error('Sinkronkan draft ini sebelum menyimpan perubahan.')
-        const saved = await dashboardRequest('/receipts/' + encodeURIComponent(editingDraft.number) + '/draft', 'PUT', { status: saveAs, items })
-        await refresh()
+        let saved
+        try {
+          saved = await dashboardRequest('/receipts/' + encodeURIComponent(editingDraft.number) + '/draft', 'PUT', { status: saveAs, items })
+        } catch (error) {
+          if (error.status === 409) {
+            const current = await refresh()
+            const draft = current?.receipts.find((entry) => entry.number === editingDraft.number)
+            if (draft?.status === 'draft') {
+              const adjusted = adjustDraftStock(quantities, current.items, editingDraft.lines)
+              if (adjusted.removed.length || adjusted.reduced.length) {
+                setQuantities(adjusted.quantities)
+                setDraftStockNotice(adjusted)
+                setStep(1)
+                window.scrollTo(0, 0)
+                notify('warning', 'Stok berubah. Periksa kembali barang di draft.')
+                return
+              }
+            }
+          }
+          throw error
+        }
+        const updated = await refresh()
         openView('history')
-        if (saveAs === 'ready') showReceipt(saved.number)
-        setNotice('Nota ' + saved.number + ' diperbarui.')
+        if (saveAs === 'ready' && updated) showReceipt(saved.number)
+        notify('success', 'Nota berhasil diperbarui.', saved.number)
         return
       }
 
-      const clientId = crypto.randomUUID()
-      const payload = { clientId, customerId: customer.id, status: saveAs, createdAt: new Date().toISOString(), items }
-      const receipt = { number: 'Lokal-' + clientId.slice(0, 8), date: historyDate(), time: formatTime(new Date()), customer, total, status: saveAs, quantities, lines, pending: true, local: true }
-      updateQueue([...queue, { payload, receipt }])
-      let message
-      let savedNumber
+      const clientId = reviewingQueued?.payload.clientId ?? crypto.randomUUID()
+      const now = new Date()
+      const payload = {
+        clientId, customerId: customer.id, status: saveAs, createdAt: reviewingQueued?.payload.createdAt ?? now.toISOString(), items,
+      }
+      const receipt = {
+        number: reviewingQueued?.receipt.number ?? 'Lokal-' + clientId.slice(0, 8),
+        date: reviewingQueued?.receipt.date ?? historyDate(), time: reviewingQueued?.receipt.time ?? formatTime(now),
+        customer, total, status: saveAs, quantities, lines, pending: true, local: true,
+      }
+      const entry = { payload, receipt }
+      updateQueue(reviewingQueued
+        ? queue.map((queued) => queued.payload.clientId === clientId ? entry : queued)
+        : [...queue, entry])
+      let saved
       try {
-        const saved = await dashboardRequest('/receipts', 'POST', payload)
-        const snapshot = await dashboardRequest()
-        applySnapshot(snapshot)
-        savedNumber = saved.number
-        message = 'Nota ' + saved.number + ' tersimpan.'
+        saved = await dashboardRequest('/receipts', 'POST', payload, AbortSignal.timeout(10000))
       } catch (error) {
         if (!error.offline) {
-          updateQueue(queueRef.current.filter(({ payload }) => payload.clientId !== clientId))
+          const others = queueRef.current.filter(({ payload }) => payload.clientId !== clientId)
+          updateQueue(reviewingQueued ? [...others, { payload, receipt: { ...receipt, failed: true, syncError: error.message } }] : others)
           await refresh()
           throw error
         }
-        message = 'Nota disimpan di antrean perangkat. Kirim lewat menu Sinkron saat koneksi kembali.'
+        setLoadError(error.message)
+        openView('new')
+        notify('warning', 'Nota tersimpan di antrean perangkat.', 'Buka menu Sinkron saat koneksi kembali.')
+        return
       }
-      if (saveAs === 'ready' && savedNumber) {
+      const updated = await refresh()
+      if (saveAs === 'ready' && updated) {
         openView('history')
-        showReceipt(savedNumber)
+        showReceipt(saved.number)
       } else {
         openView('new')
       }
-      setNotice(message)
-    })
+      notify('success', saveAs === 'draft' ? 'Draft berhasil disimpan.' : 'Nota berhasil disimpan.', saved.number)
+    }, 'Nota gagal disimpan.')
   }
 
   async function updateReceiptStatus(receipt, status) {
     return mutate(async () => {
       await dashboardRequest('/receipts/' + encodeURIComponent(receipt.number) + '/status', 'PATCH', { status })
       await refresh()
-    })
+      notify('success', 'Status nota diperbarui.', receipt.number + ' · ' + historyStatuses[status])
+    }, 'Status nota gagal diperbarui.')
+  }
+
+  async function exportBackup() {
+    return mutate(async () => {
+      const data = await dashboardRequest('/backup', 'POST')
+      downloadFile('backup-indo-telur-' + historyDate() + '.json', new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }))
+      setLastBackup(formatBackupDate(new Date(data.createdAt)))
+      notify('success', 'Backup berhasil dibuat.', 'File JSON siap diunduh.')
+    }, 'Backup gagal dibuat.', 'backup')
+  }
+
+  function exportHistory(receipts) {
+    return mutate(async () => {
+      // Browser downloads are handed off synchronously. Keep rapid clicks from
+      // requesting the same CSV twice and let the loading indicator paint.
+      const clickWindow = new Promise((resolve) => window.setTimeout(resolve, 400))
+      await new Promise((resolve) => window.requestAnimationFrame(() => window.setTimeout(resolve, 0)))
+      try {
+        exportReceipts(receipts)
+        notify('success', 'File CSV siap diunduh.')
+      } finally {
+        await clickWindow
+      }
+    }, 'Ekspor riwayat gagal.', 'csv')
   }
 
   async function restoreBackup(data) {
     return mutate(async () => {
       if (queue.length) throw new Error('Selesaikan antrean sinkron sebelum memulihkan backup.')
-      applySnapshot(await dashboardRequest('/restore', 'POST', data))
-    })
+      await applySnapshot(await dashboardRequest('/restore', 'POST', data))
+      notify('success', 'Data berhasil dipulihkan.')
+    }, 'Pemulihan backup gagal.')
   }
 
   async function syncReceipts() {
     await mutate(async () => {
       const remaining = []
-      for (const entry of queue) {
+      for (const [index, entry] of queue.entries()) {
         try {
-          await dashboardRequest('/receipts', 'POST', entry.payload)
+          await dashboardRequest('/receipts', 'POST', entry.payload, AbortSignal.timeout(10000))
         } catch (error) {
           remaining.push({ ...entry, receipt: { ...entry.receipt, failed: !error.offline, syncError: error.message } })
+          if (error.offline) {
+            remaining.push(...queue.slice(index + 1))
+            break
+          }
         }
       }
       updateQueue(remaining)
       await refresh()
-    })
+      const failed = queueRef.current.filter(({ receipt }) => receipt.failed).length
+      const pending = queueRef.current.length - failed
+      const synced = queue.length - failed - pending
+      if (!failed && !pending) {
+        notify('success', 'Sinkronisasi berhasil.', synced + ' nota terkirim ke server.')
+      } else {
+        notify(synced || pending ? 'warning' : 'error', 'Sinkronisasi belum selesai.',
+          synced + ' berhasil, ' + pending + ' menunggu, ' + failed + ' gagal.')
+      }
+    }, 'Sinkronisasi gagal.', 'sync')
   }
 
   function discardReceipt(number) {
     if (!window.confirm('Hapus nota ini dari antrean perangkat?')) return
-    return mutate(() => updateQueue(queue.filter(({ receipt }) => receipt.number !== number)))
+    return mutate(() => {
+      updateQueue(queue.filter(({ receipt }) => receipt.number !== number))
+      notify('success', 'Nota dihapus dari antrean.', number)
+    }, 'Nota gagal dihapus dari antrean.')
   }
 
   function changeQuantity(name, quantity) {
@@ -490,32 +721,57 @@ export default function ReceiptPage({ initialView = 'new' }) {
     return mutate(async () => {
       await dashboardRequest('/products' + (existing ? '/' + existing.key : ''), existing ? 'PUT' : 'POST', { ...values, expectedStock: existing?.stock })
       await refresh()
-    })
+      notify('success', existing ? 'Produk berhasil diperbarui.' : 'Produk berhasil ditambahkan.', values.name)
+    }, 'Produk gagal disimpan.')
+  }
+
+  async function addProductUnit(value) {
+    let saved
+    await mutate(async () => {
+      const { name } = await dashboardRequest('/product-units', 'POST', { name: value })
+      setCustomUnits((current) => current.includes(name) ? current : [...current, name])
+      saved = name
+    }, 'Satuan gagal ditambahkan.', 'product-unit')
+    return saved
   }
 
   function archiveItem(entry) {
     return mutate(async () => {
       await dashboardRequest('/products/' + entry.key, 'DELETE')
       await refresh()
-    })
+      notify('success', 'Produk dihapus dari daftar.', entry.name)
+    }, 'Produk gagal dihapus.')
   }
 
   return (
     <div className="nota-page">
-      <Sidebar view={view} setView={openView} pendingCount={pendingCount} />
+      {notification && <OperationToast notification={notification} dismiss={setNotification} />}
+      <Sidebar view={view} setView={openView} pendingCount={pendingCount} profile={profile} />
+      {editingProfile && <ProfileDialog profile={profile} save={saveProfile} close={() => setEditingProfile(false)} />}
       <div className="nota-workspace">
         <header className="nota-topbar">
-          <div><strong>Toko Indo Telur · Bontang</strong><div className="nota-date">{longHistoryDate.format(new Date())}</div></div>
+          <div className="nota-store-heading"><strong>{profile.storeName}</strong><div className="nota-date">{longHistoryDate.format(new Date())}</div></div>
           <div className="nota-account">
-            <span className="nota-online"><Icon name="wifi" /> {loading ? 'Memuat' : loadError ? 'Terputus' : 'Online'}</span>
-            <span className="nota-avatar">N</span><strong>Ibu Nasikah</strong>
+            <span className={'nota-online' + (!isOnline || loadError ? ' nota-offline' : '')}><Icon name="wifi" /> {loading ? 'Memuat' : !isOnline || loadError ? 'Offline' : 'Online'}</span>
+            <button type="button" className="nota-profile-trigger" aria-haspopup="dialog"
+              aria-label={'Pengaturan profil ' + profile.name} onClick={() => setEditingProfile(true)}>
+              <ProfileAvatar profile={profile} /><strong>{profile.name}</strong>
+            </button>
           </div>
         </header>
 
         <main className="nota-content">
           {loading && <p className="nota-message" role="status">Memuat data toko…</p>}
-          {loadError && <p className="nota-message nota-backup-error" role="alert">{loadError} <button className="nota-text-button" onClick={() => refresh()}>Coba lagi</button></p>}
-          {operationError && !adding && <p className="nota-message nota-backup-error" role="alert">{operationError}</p>}
+          {!loading && (!isOnline || loadError) && <div className="nota-draft-stock-notice" role="status">
+            <Icon name="info" />
+            <div>
+              <strong>Mode offline</strong>
+              <p>{catalogAt ? 'Stok dan harga terakhir diterima ' + formatBackupDate(new Date(catalogAt)) + '. Nota baru masuk antrean.'
+                : 'Katalog belum tersimpan. Sambungkan ke server untuk memuat produk dan pelanggan.'}</p>
+              {loadError && <button className="nota-text-button" onClick={() => refresh()}>Coba sambungkan lagi</button>}
+            </div>
+          </div>}
+          {cacheError && isOnline && !loadError && <p className="nota-message nota-backup-error" role="alert">Katalog belum bisa disimpan untuk penggunaan offline di browser ini.</p>}
           {view === 'new' && <div className="nota-heading">
             <div>
               <h1>Buat nota</h1>
@@ -531,6 +787,8 @@ export default function ReceiptPage({ initialView = 'new' }) {
           </div>}
 
           {notice && <p className="nota-message" role="status">{notice}</p>}
+          {view === 'new' && (editingDraft || reviewingQueued) && draftStockNotice &&
+            <DraftStockNotice changes={draftStockNotice} queued={Boolean(reviewingQueued)} />}
 
           {view === 'new' && step === 0 && (
             <>
@@ -539,7 +797,7 @@ export default function ReceiptPage({ initialView = 'new' }) {
                 <button type="button" onClick={() => { setAdding(true); setNotice('') }} aria-haspopup="dialog"><Icon name="person" /> Pelanggan baru</button>
               </div>
 
-              {adding && <CustomerForm save={addCustomer} close={() => setAdding(false)} busy={busy} error={operationError} />}
+              {adding && <CustomerForm save={addCustomer} close={() => setAdding(false)} busy={busy} />}
 
               <div className="nota-grid">
                 {matched.map((entry) => (
@@ -565,11 +823,13 @@ export default function ReceiptPage({ initialView = 'new' }) {
                 <div className="nota-order-panel nota-customer-bar">
                   <Icon name="shop" />
                   <div><strong>{customer.name}</strong><div className="nota-muted">{customer.address || customer.area}</div></div>
-                  {!editingDraft && <button className="nota-text-button" onClick={() => { setStep(0); setQuery(''); window.scrollTo(0, 0) }}>Ganti</button>}
+                  {!editingDraft && !reviewingQueued && <button className="nota-text-button" onClick={() => { setStep(0); setQuery(''); window.scrollTo(0, 0) }}>Ganti</button>}
                 </div>
                 <label className="nota-item-search"><Icon name="search" /><input type="search" aria-label="Cari barang" placeholder="Cari barang, misal: telur" value={itemQuery} onChange={(event) => setItemQuery(event.target.value)} /></label>
-                <div className="nota-categories" role="group" aria-label="Kategori barang">
-                  {categories.map((label) => <button key={label} aria-pressed={category === label} onClick={() => setCategory(label)}>{label}</button>)}
+                <div className="nota-categories nota-item-unit-filters" role="group" aria-label="Filter satuan barang">
+                  {itemUnitFilters.map(([value, label]) => (
+                    <button key={value} aria-pressed={unitFilter === value} onClick={() => setUnitFilter(value)}>{label}</button>
+                  ))}
                 </div>
                 <div className="nota-item-grid">
                   {visibleItems.map((item) => <ItemCard key={itemKey(item)} item={item} quantity={readQuantity(quantities, itemKey(item))} setQuantity={(quantity) => changeQuantity(itemKey(item), quantity)} />)}
@@ -618,9 +878,10 @@ export default function ReceiptPage({ initialView = 'new' }) {
           )}
 
           {view === 'history' && <>
-            <div hidden={Boolean(activeReceipt)}><ReceiptHistory receipts={receipts} openReceipt={openHistoryReceipt} /></div>
+            <div hidden={Boolean(activeReceipt)}><ReceiptHistory receipts={receipts} openReceipt={openHistoryReceipt}
+              exportHistory={exportHistory} busy={busy} exporting={activeOperation === 'csv'} /></div>
             {activeReceipt && <ReceiptDetail key={activeReceipt.number} receipt={activeReceipt} items={items}
-              back={() => { setReceiptNumber(null); setOperationError(''); window.scrollTo(0, 0) }} updateStatus={updateReceiptStatus} busy={busy} />}
+              back={() => { setReceiptNumber(null); window.scrollTo(0, 0) }} updateStatus={updateReceiptStatus} busy={busy} notify={notify} />}
           </>}
           {view === 'customers' && <CustomersView customers={directory} receipts={receipts} items={items}
             add={() => { openView('new'); setAdding(true) }}
@@ -630,9 +891,12 @@ export default function ReceiptPage({ initialView = 'new' }) {
               setQuantities(Object.fromEntries(availableItems.map((item) => [itemKey(item), Math.min(item.stock, readQuantity(receipt.quantities, itemKey(item)))])))
               setNotice('Periksa barang dan jumlah sebelum menyimpan nota baru.')
             }} />}
-          {view === 'products' && <ProductsView items={availableItems} save={saveItem} archive={archiveItem} busy={busy} />}
-          {view === 'backup' && <BackupView items={items} customers={directory} receipts={savedReceipts} lastBackup={lastBackup} setLastBackup={setLastBackup} restore={restoreBackup} busy={busy} />}
-          {view === 'sync' && <SyncView receipts={receipts} lastSync={lastSync} sync={syncReceipts} discard={discardReceipt} busy={busy} />}
+          {view === 'products' && <ProductsView items={availableItems} customUnits={customUnits} addUnit={addProductUnit}
+            save={saveItem} archive={archiveItem} busy={busy} savingUnit={activeOperation === 'product-unit'} />}
+          {view === 'backup' && <BackupView items={items} customers={directory} receipts={savedReceipts} lastBackup={lastBackup}
+            exportBackup={exportBackup} restore={restoreBackup} busy={busy} exporting={activeOperation === 'backup'} notify={notify} />}
+          {view === 'sync' && <SyncView receipts={receipts} lastSync={lastSync} sync={syncReceipts} discard={discardReceipt} review={reviewQueuedReceipt}
+            busy={busy} syncing={activeOperation === 'sync'} />}
         </main>
       </div>
     </div>
@@ -659,46 +923,59 @@ function itemKey(item) {
   return item.key ?? item.name
 }
 
-function BackupView({ items, customers, receipts, lastBackup, setLastBackup, restore, busy }) {
-  const [message, setMessage] = useState('')
-  const [error, setError] = useState('')
-
-  async function exportBackup() {
-    setError('')
-    setMessage('')
-    try {
-      const data = await dashboardRequest('/backup', 'POST')
-      downloadFile('backup-indo-telur-' + historyDate() + '.json', new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }))
-      setLastBackup(formatBackupDate(new Date(data.createdAt)))
-      setMessage('File backup siap diunduh.')
-    } catch (error) {
-      setError(error.message)
+function adjustDraftStock(quantities, items, lines = []) {
+  const catalog = new Map(items.map((item) => [itemKey(item), item]))
+  const names = new Map(lines.map((line) => [line.key, line.name]))
+  const adjusted = { quantities: {}, removed: [], reduced: [] }
+  for (const [key, quantity] of Object.entries(quantities ?? {})) {
+    if (quantity <= 0) continue
+    const item = catalog.get(key)
+    const name = item?.name ?? names.get(key) ?? 'Produk #' + key
+    if (!item || item.archived || item.stock <= 0) {
+      adjusted.removed.push(name + (!item || item.archived ? ' (tidak aktif)' : ' (stok habis)'))
+      continue
     }
+    adjusted.quantities[key] = Math.min(quantity, item.stock)
+    if (quantity > item.stock) adjusted.reduced.push(name + ' (' + quantity + ' → ' + item.stock + ' ' + item.unit + ')')
   }
+  return adjusted
+}
 
+function DraftStockNotice({ changes, queued }) {
+  if (!changes.removed.length && !changes.reduced.length) return null
+  return (
+    <div className="nota-draft-stock-notice" role="status">
+      <Icon name="info" />
+      <div>
+        <strong>Barang di {queued ? 'nota' : 'draft'} disesuaikan</strong>
+        {changes.removed.length > 0 && <p>Dihapus dari keranjang karena stok habis atau produk tidak aktif: {changes.removed.join(', ')}.</p>}
+        {changes.reduced.length > 0 && <p>Jumlah dikurangi sesuai stok tersedia: {changes.reduced.join(', ')}.</p>}
+        <p>{queued ? 'Simpan nota untuk mengirim ulang dengan perubahan ini.' : 'Simpan nota untuk menerapkan perubahan pada draft.'}</p>
+      </div>
+    </div>
+  )
+}
+
+function BackupView({ items, customers, receipts, lastBackup, exportBackup, restore, busy, exporting, notify }) {
   async function importBackup(event) {
     const file = event.target.files[0]
     event.target.value = ''
     if (!file) return
-    setMessage('')
-    setError('')
     let data
     try {
       data = JSON.parse(await file.text())
       if (data?.version !== 2) throw new Error()
     } catch {
-      setError('File backup tidak valid. Pilih file JSON hasil ekspor dari aplikasi ini.')
+      notify('error', 'File backup tidak valid.', 'Pilih file JSON hasil ekspor dari aplikasi ini.')
       return
     }
     if (!window.confirm('Pulihkan data dari file ini ke database kosong?')) return
-    if (await restore(data)) setMessage('Data berhasil dipulihkan.')
+    await restore(data)
   }
 
   return (
     <div className="nota-maintenance">
       <div className="nota-heading"><div><h1>Backup dan pulihkan</h1><p>Simpan salinan data ke file, lalu pulihkan jika ganti HP atau data hilang.</p></div></div>
-      {message && <p className="nota-message" role="status">{message}</p>}
-      {error && <p className="nota-message nota-backup-error" role="alert">{error}</p>}
       <div className="nota-backup-grid">
         <section className="nota-order-panel nota-backup-card">
           <span className="nota-maintenance-icon"><Icon name="archive" /></span>
@@ -708,7 +985,9 @@ function BackupView({ items, customers, receipts, lastBackup, setLastBackup, res
           <dl className="nota-backup-counts">
             {[['Produk', items.filter((item) => !item.archived).length], ['Pelanggan', customers.length], ['Nota', receipts.length]].map(([label, count]) => <div key={label}><dt>{label}</dt><dd>{count}</dd></div>)}
           </dl>
-          <button className="nota-primary nota-wide-button" disabled={busy} onClick={exportBackup}><Icon name="download" /> Ekspor file backup</button>
+          <button className="nota-primary nota-wide-button" disabled={busy} aria-busy={exporting} onClick={exportBackup}>
+            <ActionIcon name="download" loading={exporting} /> {exporting ? 'Membuat backup…' : 'Ekspor file backup'}
+          </button>
         </section>
         <section className="nota-order-panel nota-backup-card">
           <span className="nota-maintenance-icon nota-restore-icon"><Icon name="upload" /></span>
@@ -736,7 +1015,7 @@ function syncLabel(receipt) {
   return status === 'success' ? 'Tersinkron' : syncStatuses[status][0]
 }
 
-function SyncView({ receipts, lastSync, sync, discard, busy }) {
+function SyncView({ receipts, lastSync, sync, discard, review, busy, syncing }) {
   const [filter, setFilter] = useState('all')
   const counts = { pending: 0, failed: 0, success: 0 }
   for (const receipt of receipts) counts[syncStatus(receipt)]++
@@ -749,7 +1028,10 @@ function SyncView({ receipts, lastSync, sync, discard, busy }) {
     <div className="nota-maintenance">
       <div className="nota-heading nota-history-heading">
         <div><h1>Status sinkron</h1><p>{lastSync ? 'Terakhir tersinkron ' + lastSync : 'Belum ada sinkronisasi di sesi ini.'}</p></div>
-        <button className="nota-primary nota-export nota-sync-button" disabled={!hasQueue || busy} onClick={() => { sync(); setFilter('all') }}><Icon name="sync" /> {busy ? 'Menyinkronkan…' : 'Sinkronkan sekarang'}</button>
+        <button className="nota-primary nota-export nota-sync-button" disabled={!hasQueue || busy}
+          aria-busy={syncing} onClick={() => { sync(); setFilter('all') }}>
+          <ActionIcon name="sync" loading={syncing} /> {syncing ? 'Menyinkronkan…' : 'Sinkronkan sekarang'}
+        </button>
       </div>
       <p className={'nota-sync-banner ' + (hasQueue ? 'nota-sync-pending' : 'nota-sync-success')} role="status"><Icon name={hasQueue ? 'clock' : 'syncOk'} />{hasQueue ? 'Ada nota dalam antrean sinkronisasi' : 'Semua nota sudah tersinkron'}</p>
       <dl className="nota-sync-counts">
@@ -772,7 +1054,10 @@ function SyncView({ receipts, lastSync, sync, discard, busy }) {
             <li key={receipt.number}>
               <div><strong><code>{receipt.number}</code> · {receipt.customer.name}</strong><p>{day}, {receipt.time} · {money(receipt.total)}</p>{receipt.syncError && <p>{receipt.syncError}</p>}</div>
               <div><span className={'nota-sync-badge nota-sync-' + status}><Icon name={icon} />{status === 'success' ? 'Tersinkron' : label}</span>
-                {receipt.local && receipt.failed && <button className="nota-text-button" disabled={busy} onClick={() => discard(receipt.number)}>Hapus dari antrean</button>}
+                {receipt.local && receipt.failed && <div className="nota-queue-actions">
+                  <button className="nota-text-button" disabled={busy} onClick={() => review(receipt)}>Tinjau nota</button>
+                  <button className="nota-text-button" disabled={busy} onClick={() => discard(receipt.number)}>Hapus dari antrean</button>
+                </div>}
               </div>
             </li>
           )
@@ -783,72 +1068,275 @@ function SyncView({ receipts, lastSync, sync, discard, busy }) {
   )
 }
 
-const productCategories = ['Telur', 'Beras', 'Minyak', 'Gula', 'Tepung', 'Mi instan', 'Kopi', 'Lainnya']
-const productIcons = { Telur: 'egg', Beras: 'grain', Minyak: 'oil', Tepung: 'grain' }
+const productUnits = ['rak', 'krat', 'butir', 'kg', 'karung', 'sak', 'dus', 'liter', 'pak', 'renceng', 'bal']
+const productIcons = [
+  ['egg', 'Telur'], ['grain', 'Beras'], ['oil', 'Minyak'],
+  ['candy', 'Gula'], ['bread', 'Tepung'], ['noodles', 'Mi instan'],
+  ['coffee', 'Kopi'], ['bottle', 'Minuman'], ['box', 'Lainnya'],
+]
 
-function ProductsView({ items, save, archive, busy }) {
-  const [query, setQuery] = useState('')
-  const [lowOnly, setLowOnly] = useState(false)
-  const [editor, setEditor] = useState(null)
+function UnitDropdown({ options, value, change, add, button }) {
+  const root = useRef(null)
+  const list = useRef(null)
+  const addButton = useRef(null)
+  const [active, setActive] = useState(null)
+  const [menu, setMenu] = useState({ above: true, height: 224 })
+  const expanded = active !== null
+
+  useEffect(() => {
+    if (!expanded) return
+    function closeOnOutsidePress(event) {
+      if (!root.current?.contains(event.target)) setActive(null)
+    }
+    document.addEventListener('pointerdown', closeOnOutsidePress)
+    return () => document.removeEventListener('pointerdown', closeOnOutsidePress)
+  }, [expanded])
+
+  useEffect(() => {
+    const menu = list.current
+    const option = menu?.children[active]
+    if (!option) return
+    const top = option.offsetTop
+    const bottom = top + option.offsetHeight
+    if (top < menu.scrollTop) menu.scrollTop = top
+    if (bottom > menu.scrollTop + menu.clientHeight) menu.scrollTop = bottom - menu.clientHeight
+  }, [active])
+
+  function open() {
+    const anchor = button.current.getBoundingClientRect()
+    const fields = root.current.closest('.nota-product-fields').getBoundingClientRect()
+    const above = anchor.top - fields.top
+    const below = fields.bottom - anchor.bottom
+    const openAbove = above >= 232 || above >= below
+    setMenu({ above: openAbove, height: Math.max(84, Math.min(224, (openAbove ? above : below) - 8)) })
+    setActive(options.indexOf(value))
+  }
+
+  function select(option) {
+    change(option)
+    setActive(null)
+  }
+
+  function handleKey(event) {
+    const { key } = event
+    if (key === 'ArrowDown' || key === 'ArrowUp') {
+      event.preventDefault()
+      if (!expanded) open()
+      else setActive(Math.min(options.length - 1, Math.max(0, active + (key === 'ArrowDown' ? 1 : -1))))
+    } else if (expanded && (key === 'Home' || key === 'End')) {
+      event.preventDefault()
+      setActive(key === 'Home' ? 0 : options.length - 1)
+    } else if (expanded && (key === 'Enter' || key === ' ')) {
+      event.preventDefault()
+      select(options[active])
+    } else if (expanded && key === 'Tab' && !event.shiftKey) {
+      event.preventDefault()
+      addButton.current?.focus({ preventScroll: true })
+    } else if (expanded && (key === 'Escape' || (key === 'Tab' && event.shiftKey))) {
+      if (key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+      setActive(null)
+    }
+  }
+
+  return (
+    <div className="nota-product-unit">
+      <span id="nota-product-unit-label">Satuan</span>
+      <div className="nota-product-select" ref={root}>
+        <button type="button" role="combobox" className="nota-unit-trigger" ref={button}
+          aria-labelledby="nota-product-unit-label" aria-expanded={expanded} aria-controls="nota-unit-options"
+          aria-activedescendant={expanded ? 'nota-unit-' + active : undefined}
+          onClick={() => { if (expanded) setActive(null); else open() }}
+          onKeyDown={handleKey}>
+          {value}
+        </button>
+        {expanded && (
+          <div className={'nota-unit-menu' + (menu.above ? ' nota-unit-menu-above' : '')} style={{ maxHeight: menu.height }}>
+            <ul id="nota-unit-options" className="nota-unit-options" role="listbox" aria-labelledby="nota-product-unit-label" ref={list}>
+              {options.map((option, index) => (
+                <li key={option} id={'nota-unit-' + index} role="option" aria-selected={option === value}
+                  className={index === active ? 'nota-unit-active' : undefined}
+                  onMouseDown={(event) => event.preventDefault()} onClick={() => select(option)}>
+                  {option}
+                </li>
+              ))}
+            </ul>
+            <button ref={addButton} type="button" className="nota-unit-add" onClick={() => { setActive(null); add() }}
+              onBlur={(event) => { if (!root.current?.contains(event.relatedTarget)) setActive(null) }}
+              onKeyDown={(event) => {
+                if (event.key !== 'Escape') return
+                event.preventDefault()
+                event.stopPropagation()
+                setActive(null)
+                button.current.focus()
+              }}><Icon name="plus" /> Tambah satuan</button>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function ProductDialog({ item, items, customUnits, addUnit, save, close, busy, savingUnit }) {
+  const dialog = useRef(null)
+  const unitButton = useRef(null)
+  const unitInput = useRef(null)
+  const [unit, setUnit] = useState(item.unit ?? productUnits[0])
+  const [addingUnit, setAddingUnit] = useState(false)
+  const [unitError, setUnitError] = useState('')
   const [error, setError] = useState('')
-  const [message, setMessage] = useState('')
-  const lowStockCount = items.filter((item) => item.stock <= 5).length
-  const search = query.trim().toLocaleLowerCase('id-ID')
-  const visible = items.filter((item) => item.name.toLocaleLowerCase('id-ID').includes(search) && (!lowOnly || item.stock <= 5))
-  const categories = [...new Set([...productCategories, ...items.map((item) => item.category)])]
+  const units = [...new Map([...productUnits, ...customUnits, item.unit ?? unit, unit]
+    .map((name) => [name.toLocaleLowerCase('id-ID'), name])).values()]
+  const currentIcon = item.icon ?? productIcons[0][0]
 
-  function openEditor(item) {
-    setEditor(item)
-    setError('')
-    setMessage('')
+  useEffect(() => {
+    if (!dialog.current.open) dialog.current.showModal()
+  }, [])
+
+  useEffect(() => {
+    if (addingUnit) unitInput.current?.focus()
+  }, [addingUnit])
+
+  function closeUnitEditor() {
+    setAddingUnit(false)
+    setUnitError('')
+    window.requestAnimationFrame(() => unitButton.current?.focus({ preventScroll: true }))
+  }
+
+  async function submitUnit() {
+    if (busy) return
+    const name = unitInput.current.value.trim()
+    if (!name) {
+      setUnitError('Isi nama satuan.')
+      return
+    }
+    const existing = units.find((option) => option.toLocaleLowerCase('id-ID') === name.toLocaleLowerCase('id-ID'))
+    const saved = existing ?? await addUnit(name)
+    if (!saved) return
+    setUnit(saved)
+    closeUnitEditor()
   }
 
   async function submit(event) {
     event.preventDefault()
+    if (addingUnit) return
+    setError('')
     const form = new FormData(event.currentTarget)
     const name = form.get('name').trim()
-    const unit = form.get('unit').trim()
-    const category = form.get('category')
-    if (!name || !unit) {
-      setError('Isi nama dan satuan produk.')
+    if (!name) {
+      setError('Isi nama produk.')
       return
     }
-    if (items.some((item) => itemKey(item) !== itemKey(editor) && item.name.toLocaleLowerCase('id-ID') === name.toLocaleLowerCase('id-ID'))) {
+    if (items.some((other) => itemKey(other) !== itemKey(item) && other.name.toLocaleLowerCase('id-ID') === name.toLocaleLowerCase('id-ID'))) {
       setError('Nama produk sudah digunakan.')
       return
     }
-    const icon = Object.hasOwn(productIcons, category) ? productIcons[category] : 'box'
-    if (!await save({ name, unit, category, price: Number(form.get('price')), stock: Number(form.get('stock')), icon }, editor.name ? editor : null)) return
-    setEditor(null)
+    const values = {
+      name,
+      category: form.get('category'),
+      unit,
+      stock: Number(form.get('stock')),
+      price: Number(form.get('price')),
+    }
+    if (await save(values, item.name ? item : null)) dialog.current?.close()
+  }
+
+  return (
+    <dialog ref={dialog} className="nota-editor-dialog" aria-labelledby="nota-product-dialog-title"
+      onClose={close} onCancel={(event) => { if (busy) event.preventDefault() }}>
+      <form onSubmit={submit}>
+        <header>
+          <h2 id="nota-product-dialog-title">{item.name ? 'Ubah produk' : 'Tambah produk'}</h2>
+          <button type="button" aria-label="Tutup" disabled={busy} onClick={() => dialog.current.close()}>×</button>
+        </header>
+        <fieldset className="nota-product-fields" disabled={busy}>
+          <label>Nama produk
+            <input name="name" placeholder="Misal: Telur ayam ras" defaultValue={item.name} maxLength={200} required />
+          </label>
+          <fieldset className="nota-product-icons">
+            <legend>Ikon</legend>
+            <div className="nota-product-icon-grid">
+              {productIcons.map(([icon, category]) => (
+                <label key={icon} title={category}>
+                  <input type="radio" name="category" aria-label={category}
+                    value={icon === currentIcon && item.category ? item.category : category} defaultChecked={icon === currentIcon} required />
+                  <ItemIcon item={{ icon }} />
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <div className="nota-product-measures">
+            <UnitDropdown options={units} value={unit} change={setUnit} add={() => setAddingUnit(true)} button={unitButton} />
+            <label>Stok
+              <input name="stock" type="number" min="0" max="99999999999.999" step="0.001" defaultValue={item.stock ?? 0} required />
+            </label>
+          </div>
+          {addingUnit && <div className="nota-unit-editor">
+            <label>Nama satuan
+              <input ref={unitInput} type="text" maxLength={32} placeholder="Misal: pcs atau botol" onChange={() => setUnitError('')}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter') return
+                  event.preventDefault()
+                  submitUnit()
+                }} />
+            </label>
+            {unitError && <p className="nota-backup-error" role="alert">{unitError}</p>}
+            <div className="nota-unit-editor-actions">
+              <button type="button" onClick={closeUnitEditor}>Batal</button>
+              <button className="nota-primary" type="button" onClick={submitUnit}>
+                {savingUnit ? 'Menyimpan satuan…' : 'Simpan satuan'}
+              </button>
+            </div>
+          </div>}
+          <label>Harga per {unit}
+            <span className="nota-product-price">
+              <span aria-hidden="true">Rp</span>
+              <input name="price" type="number" min="0" max="999999999999.99" step="0.01" defaultValue={item.price} placeholder="56000" aria-describedby="nota-product-price-hint" required />
+            </span>
+            <span id="nota-product-price-hint" className="nota-muted">Tulis angka tanpa pemisah ribuan.</span>
+          </label>
+          {error && <p className="nota-backup-error" role="alert">{error}</p>}
+        </fieldset>
+        <footer>
+          <button type="button" disabled={busy} onClick={() => dialog.current.close()}>Batal</button>
+          <button className="nota-primary" type="submit" disabled={busy || addingUnit}>{busy && !savingUnit ? 'Menyimpan…' : 'Simpan produk'}</button>
+        </footer>
+      </form>
+    </dialog>
+  )
+}
+
+function ProductsView({ items, customUnits, addUnit, save, archive, busy, savingUnit }) {
+  const [query, setQuery] = useState('')
+  const [lowOnly, setLowOnly] = useState(false)
+  const [editor, setEditor] = useState(null)
+  const lowStockCount = items.filter((item) => item.stock <= 5).length
+  const search = query.trim().toLocaleLowerCase('id-ID')
+  const visible = items.filter((item) => item.name.toLocaleLowerCase('id-ID').includes(search) && (!lowOnly || item.stock <= 5))
+
+  function openEditor(item) {
+    setEditor(item)
+  }
+
+  async function saveProduct(values, existing) {
+    if (!await save(values, existing)) return false
     setQuery('')
     setLowOnly(false)
-    setMessage('Produk berhasil disimpan.')
+    return true
   }
 
   return (
     <div className="nota-products">
       <div className="nota-heading nota-history-heading">
         <div><h1>Produk dan stok</h1><p>{items.length} produk · {lowStockCount} stok menipis atau habis</p></div>
-        <button className="nota-primary nota-export" onClick={() => openEditor({})}><Icon name="plus" /> Tambah produk</button>
+        <button className="nota-primary nota-export" aria-haspopup="dialog" onClick={() => openEditor({})}><Icon name="plus" /> Tambah produk</button>
       </div>
       <p className="nota-products-info"><Icon name="info" /> Mengubah harga hanya berlaku untuk nota baru. Nota lama tetap memakai harga saat nota dibuat.</p>
-      {message && <p className="nota-message" role="status">{message}</p>}
       {editor && (
-        <form key={editor.name || 'new'} className="nota-order-panel nota-product-form" onSubmit={submit}>
-          <h2>{editor.name ? 'Ubah produk' : 'Tambah produk'}</h2>
-          <div>
-            <label>Nama produk<input name="name" defaultValue={editor.name} required /></label>
-            <label>Kategori<select name="category" defaultValue={editor.category ?? 'Lainnya'}>{categories.map((category) => <option key={category}>{category}</option>)}</select></label>
-            <label>Satuan<input name="unit" defaultValue={editor.unit} required /></label>
-            <label>Harga (Rp)<input name="price" type="number" min="0" max="999999999999.99" step="0.01" defaultValue={editor.price} required /></label>
-            <label>Stok<input name="stock" type="number" min="0" max="99999999999.999" step="0.001" defaultValue={editor.stock ?? 0} required /></label>
-          </div>
-          {error && <p className="nota-backup-error" role="alert">{error}</p>}
-          <footer>
-            <button type="button" onClick={() => setEditor(null)}>Batal</button>
-            <button className="nota-primary" type="submit" disabled={busy}>Simpan produk</button>
-          </footer>
-        </form>
+        <ProductDialog item={editor} items={items} customUnits={customUnits} addUnit={addUnit}
+          save={saveProduct} close={() => setEditor(null)} busy={busy} savingUnit={savingUnit} />
       )}
       <div className="nota-products-tools">
         <label className="nota-item-search"><Icon name="search" /><input type="search" aria-label="Cari produk" placeholder="Cari produk" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
@@ -873,12 +1361,11 @@ function ProductsView({ items, save, archive, busy }) {
                 <td><strong>{money(item.price)}</strong></td>
                 <td><span className={'nota-product-stock' + (item.stock <= 5 ? ' nota-sync-pending' : '')}>{item.stock} {item.unit}</span></td>
                 <td><div className="nota-product-actions">
-                  <button className="nota-text-button" aria-label={'Ubah ' + item.name} onClick={() => openEditor(item)}><Icon name="edit" /> Ubah</button>
+                  <button className="nota-text-button" aria-label={'Ubah ' + item.name} aria-haspopup="dialog" onClick={() => openEditor(item)}><Icon name="edit" /> Ubah</button>
                   <button className="nota-text-button nota-delete" disabled={busy} aria-label={'Hapus ' + item.name} onClick={async () => {
                     if (!window.confirm('Hapus "' + item.name + '" dari daftar produk?')) return
                     if (!await archive(item)) return
                     if (editor?.name && itemKey(editor) === itemKey(item)) setEditor(null)
-                    setMessage('Produk dihapus dari daftar.')
                   }}><Icon name="trash" /> Hapus</button>
                 </div></td>
               </tr>
@@ -891,7 +1378,7 @@ function ProductsView({ items, save, archive, busy }) {
   )
 }
 
-function CustomerForm({ save, close, busy, error }) {
+function CustomerForm({ save, close, busy }) {
   return (
     <dialog className="nota-customer-dialog" aria-labelledby="nota-customer-title"
       ref={(element) => { if (element && !element.open) element.showModal() }}
@@ -903,7 +1390,6 @@ function CustomerForm({ save, close, busy, error }) {
           <label>Nama pemilik (boleh kosong)<input name="owner" /></label>
           <label>Nomor HP (boleh kosong)<input name="phone" type="tel" placeholder="0812..." /></label>
           <label>Alamat (boleh kosong)<input name="area" placeholder="Jalan, kelurahan" /></label>
-          {error && <p className="nota-backup-error" role="alert">{error}</p>}
         </div>
         <footer><button type="button" onClick={close}>Batal</button><button type="submit" disabled={busy} className="nota-primary">Simpan pelanggan</button></footer>
       </form>
@@ -995,9 +1481,7 @@ function receiptText(receipt, lines) {
   ].join('\n')
 }
 
-function ReceiptDetail({ receipt, items, back, updateStatus, busy }) {
-  const [message, setMessage] = useState('')
-  const [error, setError] = useState('')
+function ReceiptDetail({ receipt, items, back, updateStatus, busy, notify }) {
   const lines = receipt.lines ?? items.flatMap((item) => {
     const quantity = readQuantity(receipt.quantities, itemKey(item))
     return quantity ? [{ name: item.name, unit: item.unit, quantity }] : []
@@ -1009,11 +1493,10 @@ function ReceiptDetail({ receipt, items, back, updateStatus, busy }) {
   const address = receipt.customer.address || receipt.customer.area
 
   async function shareReceipt() {
-    setMessage('')
-    setError('')
     if (navigator.share) {
       try {
         await navigator.share({ title: 'Nota ' + receipt.number, text })
+        notify('success', 'Nota berhasil dibagikan.')
         return
       } catch (error) {
         if (error.name === 'AbortError') return
@@ -1021,16 +1504,15 @@ function ReceiptDetail({ receipt, items, back, updateStatus, busy }) {
     }
     try {
       await navigator.clipboard.writeText(text)
-      setMessage('Teks nota disalin.')
+      notify('success', 'Teks nota disalin.')
     } catch {
-      downloadFile(receipt.number + '.txt', new Blob([text], { type: 'text/plain;charset=utf-8' }))
-      setMessage('Teks nota siap diunduh.')
+      try {
+        downloadFile(receipt.number + '.txt', new Blob([text], { type: 'text/plain;charset=utf-8' }))
+        notify('success', 'Teks nota siap diunduh.')
+      } catch {
+        notify('error', 'Nota gagal dibagikan.')
+      }
     }
-  }
-
-  async function mark(nextStatus) {
-    setError('')
-    setMessage(await updateStatus(receipt, nextStatus) ? 'Status nota diperbarui.' : '')
   }
 
   return (
@@ -1055,13 +1537,11 @@ function ReceiptDetail({ receipt, items, back, updateStatus, busy }) {
           <button className="nota-primary nota-wide-button" onClick={() => window.print()}><Icon name="print" /> Cetak</button>
           <button className="nota-wide-button" onClick={shareReceipt}><Icon name="share" /> Bagikan</button>
         </div>
-        {message && <p className="nota-message" role="status">{message}</p>}
-        {error && <p className="nota-backup-error" role="alert">{error}</p>}
         {!receipt.local && receipt.status !== 'delivered' && <section className="nota-order-panel nota-detail-status">
           <h2>Ubah status</h2>
           <div>
-            {draft && <button className="nota-export" disabled={busy} onClick={() => mark('ready')}>Tandai siap</button>}
-            <button className="nota-export" disabled={busy} onClick={() => mark('delivered')}><Icon name="truck" /> Tandai sudah diantar</button>
+            {draft && <button className="nota-export" disabled={busy} onClick={() => updateStatus(receipt, 'ready')}>Tandai siap</button>}
+            <button className="nota-export" disabled={busy} onClick={() => updateStatus(receipt, 'delivered')}><Icon name="truck" /> Tandai sudah diantar</button>
           </div>
         </section>}
         <button className="nota-text-button" onClick={back}><Icon name="back" /> Kembali ke riwayat</button>

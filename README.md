@@ -8,7 +8,7 @@ Sistem Nota Digital & Chatbot Toko Indo Telur adalah aplikasi kasir berbasis web
 
 > **Catatan Status & Batasan Verifikasi:**
 > - Proyek ini adalah implementasi MVP untuk demonstrasi dan validasi, **belum untuk lingkungan produksi**. **AI Service** sudah dideploy publik di Hugging Face Spaces (`https://winsencoded-toko-indo-telur-ai.hf.space`), sedangkan **Frontend & Backend Express masih berjalan lokal dan belum memiliki URL deployment publik**.
-> - **Offline:** Saat ini baru memiliki **antrean transaksi berbasis `localStorage`** pada browser saat server terputus, **bukan sistem offline-first penuh** (katalog, pelanggan, dan stok tidak berjalan offline penuh).
+> - **Offline:** Versi build menyimpan halaman di Service Worker serta katalog dan pelanggan terakhir di IndexedDB. Nota bisa dibuat dari salinan tersebut dan dikirim ulang lewat antrean browser.
 > - **Integrasi AI:** Menggunakan **Google Gemini API** (`gemini-3.5-flash-lite`) dengan *factuality guard* dan *fallback* aturan sederhana berbasis kata kunci.
 > - **WhatsApp:** Backend Express (`/api/chatbot/webhook`) menyediakan gateway webhook **Meta WhatsApp Cloud API** (`X-Hub-Signature-256`) dengan pengiriman outbound Meta Graph API, outbox persisten PostgreSQL (`webhook_deliveries`), klasifikasi status pengiriman (`pending`, `processing`, `sent`, `failed`, `unknown`), retry tanpa memanggil ulang AI, serta mode simulator cadangan. Seluruh alur teruji terhadap mock Meta Graph API dan AI Service publik, namun **pengiriman pesan WhatsApp live ke nomor uji nyata belum dijalankan**.
 > - **Cetak Nota:** Menggunakan fungsi browser `window.print()` dengan layout struk 58 mm (`@media print`). **Pengujian pada printer fisik Bluetooth Iware ZJ-5809 belum diverifikasi** secara langsung.
@@ -25,7 +25,7 @@ Sistem Nota Digital & Chatbot Toko Indo Telur adalah aplikasi kasir berbasis web
 | **Implemented** | Ekspor Riwayat CSV | Mengunduh file `.csv` riwayat nota langsung dari browser. |
 | **Implemented** | AI Intent Classification & Product Matcher | Layanan FastAPI (publik di `https://winsencoded-toko-indo-telur-ai.hf.space`): klasifikasi 5 kelas intent (`sapaan`, `format_pesanan`, `cek_stok`, `cek_harga`, `lainnya`) dengan model `tfidf_linear_svc` hasil retraining dataset handoff Data Science (`Accuracy 0.9583`, `Macro-F1 0.9599` pada 48 sampel uji terdeduplikasi; data dummy sintetis, bukan performa produksi), pencocokan produk toleran typo via RapidFuzz, dan saran balasan Gemini dengan *factuality guard*. |
 | **Partially Implemented** | Integrasi Chatbot Backend & Webhook WhatsApp (`/api/chatbot/*`) | Express terhubung ke AI Service publik, membaca katalog aktif PostgreSQL secara *read-only* (`BR-08`), memvalidasi signature Meta (`X-Hub-Signature-256`), melacak status pengiriman (`pending`, `processing`, `sent`, `failed`, `unknown`) di PostgreSQL `webhook_deliveries`, mendukung retry menggunakan balasan tersimpan tanpa memanggil ulang AI, serta menyediakan outbound Meta Graph API. Teruji dengan mock AI/Meta dan `--live` ke AI Service publik; pengiriman live ke nomor WhatsApp nyata belum diuji, `/api/chatbot/settings` masih in-memory, dan rute admin chatbot belum berautentikasi. |
-| **Partially Implemented** | Mode Offline & Sinkronisasi | Tersedia antrean nota lokal di browser (`indo-telur-receipt-queue-v1` di `localStorage`) saat request gagal; nota dapat disinkronkan manual saat online kembali. Belum mendukung penyimpanan master data offline penuh. |
+| **Implemented** | Nota Offline & Sinkronisasi | Setelah dibuka online, versi build dapat dibuka ulang untuk membuat nota dengan katalog dan pelanggan terakhir. Gunakan menu Sinkron untuk mengirim antrean atau meninjau nota yang ditolak. |
 | **Partially Implemented** | Berbagi Nota Digital | Berbagi teks nota via Web Share API atau clipboard/TXT. Ekspor format PDF atau gambar belum tersedia. |
 | **Needs Testing** | Cetak Struk 58 mm | CSS print layout 58 mm tersedia; uji fisik printer Bluetooth Iware ZJ-5809 belum terverifikasi. |
 | **Planned** | Analisis Data Science Transaksi | Analisis pola transaksi riil UMKM, EDA mendalam, dan rekomendasi bisnis masih direncanakan menunggu data transaksi asli UMKM berizin. |
@@ -58,7 +58,7 @@ Sistem Nota Digital & Chatbot Toko Indo Telur adalah aplikasi kasir berbasis web
 │   ├── src/
 │   │   ├── config/         # Konfigurasi pool PostgreSQL
 │   │   ├── controllers/    # Controller produk & chatbot
-│   │   ├── database/       # File migrasi SQL (001_initial_schema hingga 005_webhook_deliveries)
+│   │   ├── database/       # File migrasi SQL (001_initial_schema hingga 006_product_units)
 │   │   ├── routes/         # Router Express (products, dashboard, chatbot)
 │   │   ├── services/       # Service chatbot (AI client, read-only catalog, webhook Meta)
 │   │   └── server.js       # Entry point Express backend (port 3000)
@@ -90,6 +90,19 @@ Buka [Produk dan stok](http://localhost:5173/produk) atau [Nota baru](http://loc
 - Jika server terputus setelah halaman terbuka, nota dapat masuk antrean browser. Gunakan **Sinkronkan sekarang** untuk mengirim ulang. Server memeriksa stok dan harga saat menerima nota, serta mencegah nota ganda berdasarkan ID pengiriman.
 - Backup JSON v2 mencakup produk, stok saat ini, pelanggan, dan nota yang sudah diterima server, termasuk status, metode, dan waktu pembayaran bila tersedia. Pemulihan menggunakan database kosong yang sudah dimigrasi; backup historis tanpa `paidAt` tetap didukung. Riwayat pergerakan stok dari database sumber tetap berada di database sumber.
 - Untuk pengujian API dashboard, jalankan `npm.cmd run test:dashboard` dari `backend`. Uji memakai skema PostgreSQL terpisah dan menghapus skema uji setelah selesai.
+
+### Menguji mode offline
+
+Dengan backend masih berjalan, jalankan perintah berikut dari `frontend`:
+
+```powershell
+npm.cmd run build
+npm.cmd run preview
+```
+
+Buka alamat preview yang ditampilkan Vite, biasanya [http://localhost:4173/nota-baru](http://localhost:4173/nota-baru). Buka halaman sekali selagi online dan tunggu katalog muncul agar halaman dan data toko dapat disimpan. Kemudian putuskan koneksi, muat ulang halaman, dan buat nota. Setelah koneksi kembali, pilih **Sinkron → Sinkronkan sekarang**. Jika stok atau harga berubah, pilih **Tinjau nota** pada baris yang gagal.
+
+Service Worker tersedia pada versi build melalui HTTPS atau localhost. Data offline tersimpan per browser dan per alamat web. Stok dan harga offline adalah salinan terakhir, sedangkan perubahan produk, pelanggan, dan backup tetap memerlukan koneksi ke server.
 
 ## Latar belakang
 
@@ -201,7 +214,7 @@ Jalankan perintah berikut dari folder `backend/`:
 ```powershell
 cd backend
 npm.cmd install
-npm.cmd run migrate       # Menjalankan migrasi 001 hingga 005 secara idempoten
+npm.cmd run migrate       # Menjalankan semua migrasi secara idempoten
 npm.cmd run db:verify     # Memverifikasi integritas tabel & constraint (rollback aman)
 npm.cmd run dev           # Menjalankan backend di http://localhost:3000
 ```
@@ -312,6 +325,7 @@ Pengujian yang sudah dapat dijalankan dan diverifikasi di repository ini:
 | `GET` | `/api/dashboard/` | Mengambil snapshot lengkap produk, pelanggan, riwayat nota, & pengaturan |
 | `POST` | `/api/dashboard/customers` | Tambah data pelanggan baru |
 | `POST` | `/api/dashboard/products` | Tambah produk dashboard beserta stok awal |
+| `POST` | `/api/dashboard/product-units` | Simpan satuan tambahan untuk dropdown produk |
 | `PUT` | `/api/dashboard/products/:id` | Ubah produk dashboard & sesuaikan stok via stock_movements |
 | `DELETE` | `/api/dashboard/products/:id` | Nonaktifkan produk dashboard (soft delete `is_active=false`) |
 | `POST` | `/api/dashboard/receipts` | Buat nota baru (status `draft` / `ready`; potong stok jika `ready`) |
@@ -362,7 +376,7 @@ Pengujian yang sudah dapat dijalankan dan diverifikasi di repository ini:
 1. **Pengujian Fisik Printer Thermal:** Verifikasi koneksi Bluetooth dan hasil cetakan nota 58 mm pada printer fisik Iware ZJ-5809.
 2. **Pengujian Live WhatsApp & Hardening Settings/Admin:** Melakukan uji live webhook dengan kredensial nomor uji Meta WhatsApp Cloud API (`WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`), memindahkan `auto_reply_stock_enabled` dari memori ke PostgreSQL, serta menambahkan autentikasi admin pada `/api/chatbot/settings` dan `/api/chatbot/deliveries*`.
 3. **Integrasi Pembayaran Frontend:** Menghubungkan antarmuka kasir frontend dengan endpoint `PATCH /api/dashboard/receipts/:number/payment`.
-4. **Penyempurnaan Offline Mode:** Mengembangkan sinkronisasi dua arah offline-first penuh menggunakan IndexedDB dan Service Worker agar katalog produk dan pelanggan tetap dapat dibuka saat offline.
+4. **Penyempurnaan Mode Offline:** Mengevaluasi pengelolaan perubahan katalog dan pelanggan dari beberapa perangkat. Versi saat ini sudah menyediakan pembuatan nota offline dengan salinan katalog terakhir.
 5. **Analisis Data Transaksi UMKM:** Melakukan analisis eksploratori (EDA) dan evaluasi ulang model bila data transaksi/percakapan riil UMKM yang berizin tersedia.
 6. **Deployment Publik Frontend & Backend:** Menyiapkan hosting publik HTTPS untuk frontend React dan backend Express (AI Service sudah aktif di Hugging Face Spaces) serta mengonfigurasi `AI_SERVICE_API_KEY`, `WHATSAPP_APP_SECRET`, dan CORS ketat.
 

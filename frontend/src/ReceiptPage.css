@@ -1,4 +1,4 @@
-﻿.nota-page {
+.nota-page {
   --nota-ink: #172321;
   --nota-muted: #53625f;
   --nota-accent: #0c6862;
@@ -20,9 +20,17 @@
 .nota-page button:hover:not(:disabled) { background: #f5faf9; }
 .nota-page button:disabled { opacity: 1; }
 .nota-icon { display: block; flex: 0 0 auto; width: 25px; height: 25px; }
+.nota-button-spinner {
+  display: block; flex: 0 0 auto; width: 21px; height: 21px;
+  border: 2px solid currentColor; border-right-color: transparent;
+  border-radius: 50%; animation: nota-button-spin .75s linear infinite;
+}
+@keyframes nota-button-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .nota-button-spinner { animation: none; } }
 
 .nota-sidebar { display: flex; flex-direction: column; min-width: 0; background: #fff; border-right: 1px solid var(--nota-line); }
 .nota-brand { display: flex; align-items: center; gap: 15px; padding: 24px; line-height: 1.15; }
+.nota-brand > :last-child { min-width: 0; overflow-wrap: anywhere; }
 .nota-brand small { display: block; color: var(--nota-muted); font-size: 19px; margin-top: 2px; }
 .nota-logo { display: grid; place-items: center; width: 50px; height: 50px; flex: 0 0 auto; border-radius: 15px; background: var(--nota-accent); }
 .nota-logo i { display: grid; place-items: center; width: 17px; height: 24px; background: #edf8f6; border-radius: 52% 52% 48% 48% / 63% 63% 37% 37%; }
@@ -39,12 +47,20 @@
 .nota-exit { margin-top: auto; border-top: 1px solid var(--nota-line); padding: 15px 14px; }
 
 .nota-topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 99px; padding: 15px var(--nota-gutter); background: #fff; border-bottom: 1px solid var(--nota-line); }
+.nota-store-heading { min-width: 0; overflow-wrap: anywhere; }
 .nota-date { color: var(--nota-muted); font-size: 19px; }
 .nota-account { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
 .nota-online { display: flex; align-items: center; gap: 9px; background: #e6f4eb; color: #14693b; border-radius: 28px; padding: 9px 15px; margin-right: 5px; }
 .nota-online .nota-icon { width: 21px; height: 21px; }
+.nota-online.nota-offline { background: #fff2da; color: #814500; }
 .nota-avatar, .nota-initial { display: grid; place-items: center; flex: 0 0 auto; background: var(--nota-tint); color: #075551; font-weight: 700; }
 .nota-avatar { width: 50px; height: 50px; border-radius: 50%; }
+.nota-avatar img { width: 100%; height: 100%; border-radius: inherit; object-fit: cover; }
+.nota-page .nota-profile-trigger {
+  display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 44px;
+  padding: 3px 6px; border: 0; background: transparent;
+}
+.nota-profile-trigger strong { max-width: clamp(75px, 25vw, 210px); overflow: hidden; text-overflow: ellipsis; }
 
 .nota-content { padding: 42px var(--nota-gutter) 48px; }
 .nota-heading { display: flex; justify-content: space-between; align-items: end; gap: 24px; margin-bottom: 25px; }
@@ -73,6 +89,28 @@
 .nota-page .nota-repeat button { padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--nota-accent); text-decoration: underline; text-underline-offset: 5px; font-weight: 600; }
 
 .nota-message { margin-block: 0 16px; color: var(--nota-accent); }
+.nota-draft-stock-notice {
+  display: flex; align-items: start; gap: 12px; margin-bottom: 18px; padding: 13px 16px;
+  border: 1px solid #e9d3ad; border-radius: 14px; background: #fff7e7; color: #734607;
+  overflow-wrap: anywhere;
+}
+.nota-draft-stock-notice p { margin-top: 4px; }
+.nota-toast {
+  --toast-color: #14693b;
+  --toast-background: #eff8f1;
+  position: fixed; z-index: 30; inset: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) auto auto;
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 12px;
+  width: min(390px, calc(100% - 32px)); margin: 0; padding: 14px;
+  border: 1px solid #c5d8cc; border-inline-start: 4px solid var(--toast-color); border-radius: 14px;
+  background: var(--toast-background); color: var(--nota-ink); box-shadow: 0 8px 26px #17232126;
+  font: inherit; font-size: 16px; overflow-wrap: anywhere;
+}
+.nota-toast-error { --toast-color: #a12e21; --toast-background: #fff3f0; border-color: #eac3bb; border-inline-start-color: var(--toast-color); }
+.nota-toast-warning { --toast-color: #8a530b; --toast-background: #fff7e7; border-color: #e9d3ad; border-inline-start-color: var(--toast-color); }
+.nota-toast > .nota-icon { width: 21px; height: 21px; color: var(--toast-color); }
+.nota-toast p { margin-top: 3px; color: var(--nota-muted); }
+.nota-page .nota-toast button { padding: 0; width: 29px; min-height: 29px; border: 0; border-radius: 7px; background: transparent; font-size: 23px; line-height: 1; }
+@media print { .nota-toast { display: none !important; } }
 .nota-page .nota-primary { background: var(--nota-accent); color: #fff; }
 .nota-page .nota-primary:hover:not(:disabled) { background: #095550; }
 .nota-page .nota-primary:disabled { opacity: .55; }
@@ -129,6 +167,7 @@
 .nota-categories { display: flex; gap: 10px; overflow-x: auto; padding: 0 0 6px; margin: 15px 0; }
 .nota-page .nota-categories button { flex: 0 0 auto; min-height: 55px; padding-inline: 20px; border-radius: 30px; font-weight: 600; }
 .nota-page .nota-categories button[aria-pressed="true"] { background: var(--nota-accent); color: #fff; border-color: var(--nota-accent); }
+.nota-item-unit-filters button { white-space: nowrap; }
 .nota-item-grid, .nota-review { display: grid; gap: 15px; }
 .nota-item-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .nota-review { gap: 20px; }
@@ -269,6 +308,7 @@
 .nota-backup-error { color: #a12e21; }
 
 .nota-page .nota-sync-button:disabled { opacity: 1; color: #475551; background: #c7d0cc; }
+.nota-page button.nota-primary[aria-busy="true"]:disabled { opacity: .8; cursor: wait; background: var(--nota-accent); color: white; }
 .nota-sync-banner { display: flex; align-items: center; gap: 15px; min-height: 62px; padding: 12px 20px; border: 1px solid currentColor; border-radius: 20px; font-weight: 600; }
 .nota-sync-counts { gap: 15px; margin-top: 25px; }
 .nota-sync-counts > div { display: flex; align-items: center; gap: 20px; min-height: 117px; padding: 15px 25px; }
@@ -285,6 +325,7 @@
 .nota-sync-list { list-style: none; padding: 0; margin: 0; }
 .nota-sync-list li { display: flex; align-items: center; justify-content: space-between; gap: 15px; min-height: 102px; padding: 20px 25px; }
 .nota-sync-list li + li { border-top: 1px solid var(--nota-line); }
+.nota-queue-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .nota-sync-list p { color: var(--nota-muted); margin-top: 3px; }
 .nota-sync-list code { font-family: Consolas, monospace; }
 .nota-sync-badge { display: flex; align-items: center; gap: 7px; border-radius: 24px; padding: 6px 15px; font-size: 18px; font-weight: 600; }
@@ -318,11 +359,108 @@
 .nota-product-stock.nota-sync-pending { background: #fff2da; }
 .nota-page .nota-product-actions .nota-delete { color: #b3291e; }
 .nota-item-oil { background: #fbf4d9; color: #876a0f; }
-.nota-product-form { padding: 20px; margin-bottom: 20px; }
-.nota-product-form > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr)); gap: 12px; margin-block: 14px; }
-.nota-product-form label { display: grid; gap: 4px; min-width: 0; }
-.nota-product-form select { width: 100%; padding: 12px; border: 1px solid #c4cfca; border-radius: 15px; color: inherit; background: white; font: inherit; }
-.nota-product-form footer { display: flex; gap: 10px; justify-content: end; margin-top: 12px; }
+.nota-item-candy { background: #fbeaec; color: #a13954; }
+.nota-item-bread { background: #f2ede7; color: #7b5538; }
+.nota-item-noodles { background: #fbede3; color: #9b4519; }
+.nota-item-coffee { background: #eeeae7; color: #654737; }
+.nota-item-bottle { background: #e7f1fc; color: #2f5f8b; }
+.nota-item-box { background: #ecefed; color: #475551; }
+
+.nota-editor-dialog {
+  --product-dialog-height: calc(100dvh - 48px);
+  width: min(640px, calc(100% - 28px)); max-height: var(--product-dialog-height);
+  margin: auto; padding: 0; border: 0; border-radius: 20px; color: var(--nota-ink); background: #fff;
+}
+.nota-editor-dialog::backdrop { background: #17232166; }
+.nota-editor-dialog form { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: var(--product-dialog-height); }
+.nota-editor-dialog :is(header, footer) { display: flex; align-items: center; gap: 10px; padding: 20px 25px; }
+.nota-editor-dialog header { justify-content: space-between; min-height: 90px; border-bottom: 1px solid var(--nota-line); }
+.nota-editor-dialog h2 { font-size: 26px; }
+.nota-page .nota-editor-dialog header button { border: 0; padding: 8px 12px; line-height: 1; font-size: 27px; }
+.nota-editor-dialog footer { border-top: 1px solid var(--nota-line); }
+.nota-page .nota-editor-dialog footer button { flex: 1 1 0; min-width: 0; min-height: 70px; font-size: 23px; font-weight: 700; }
+.nota-profile-fields { display: grid; align-content: start; gap: 16px; padding: 24px 25px; overflow-y: auto; overscroll-behavior: contain; }
+.nota-profile-fields > label, .nota-profile-photo > div { display: grid; gap: 7px; min-width: 0; font-weight: 600; }
+.nota-profile-fields input { width: 100%; min-height: 48px; font-weight: 400; }
+.nota-profile-photo { display: flex; align-items: start; gap: 15px; }
+.nota-profile-photo .nota-avatar { width: 72px; height: 72px; }
+.nota-profile-photo > div { flex: 1; }
+.nota-profile-photo input::file-selector-button {
+  padding: 5px 9px; margin-inline-end: 8px; border: 1px solid var(--nota-line);
+  border-radius: 6px; background: #f5faf9; color: inherit; font: inherit; cursor: pointer;
+}
+.nota-page .nota-profile-photo .nota-text-button { justify-self: start; padding: 0; }
+.nota-product-fields { display: grid; align-content: start; gap: 24px; overflow-y: auto; overscroll-behavior: contain; padding: 24px 25px; }
+.nota-product-fields, .nota-product-icons { min-width: 0; border: 0; margin: 0; }
+.nota-product-icons { padding: 0; }
+.nota-product-fields label { display: grid; gap: 7px; min-width: 0; font-weight: 600; }
+.nota-product-icons legend { padding: 0; margin-bottom: 7px; font-weight: 600; }
+.nota-product-icon-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.nota-product-icon-grid label {
+  position: relative; place-items: center; min-height: 74px; border: 2px solid transparent; border-radius: 16px; cursor: pointer;
+}
+.nota-product-icon-grid label:hover { background: #f5faf9; }
+.nota-product-icon-grid label:has(:checked) { border-color: var(--nota-accent); }
+.nota-product-icon-grid label:has(:focus-visible) { outline: 3px solid #b47a1c; outline-offset: 2px; }
+.nota-product-icon-grid input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.nota-product-icon-grid .nota-item-icon { width: 60px; height: 60px; }
+.nota-product-measures { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px; }
+.nota-product-unit { display: grid; gap: 7px; min-width: 0; font-weight: 600; }
+.nota-product-select, .nota-product-price { position: relative; display: block; }
+.nota-page .nota-product-fields input:not([type="radio"]), .nota-page .nota-unit-trigger {
+  width: 100%; min-height: 62px; font: inherit; font-weight: 400;
+}
+.nota-page .nota-unit-trigger {
+  text-align: left; border-color: #c4cfca; padding: 12px 34px 12px 20px;
+}
+.nota-product-select::after {
+  content: ''; pointer-events: none; position: absolute; inset: calc(50% - 6px) 14px auto auto;
+  width: 7px; height: 7px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+.nota-product-select:has([aria-expanded="true"])::after { transform: translateY(4px) rotate(225deg); }
+.nota-unit-menu {
+  position: absolute; z-index: 2; inset: calc(100% + 4px) 0 auto;
+  display: flex; flex-direction: column;
+  border: 1px solid #c4cfca; border-radius: 12px; background: #fff;
+  box-shadow: 0 6px 18px #17232126;
+}
+.nota-unit-menu-above { inset: auto 0 calc(100% + 4px); }
+.nota-unit-options {
+  position: relative; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable;
+  margin: 0; padding: 4px; list-style: none; font-weight: 400;
+}
+.nota-unit-options li { min-height: 40px; padding: 6px 14px; border-radius: 7px; cursor: pointer; }
+.nota-unit-options li[aria-selected="true"] { color: var(--nota-accent); font-weight: 700; }
+.nota-unit-options li:hover, .nota-unit-options .nota-unit-active { background: var(--nota-tint); }
+.nota-page .nota-unit-add {
+  display: flex; flex: 0 0 auto; align-items: center; gap: 6px; min-height: 42px; padding: 6px 9px;
+  border: 0; border-top: 1px solid var(--nota-line); border-radius: 0 0 11px 11px;
+  color: var(--nota-accent); font-weight: 600; text-align: left;
+}
+.nota-unit-add .nota-icon { width: 17px; height: 17px; }
+.nota-unit-editor { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--nota-line); border-radius: 15px; background: #f5faf9; }
+.nota-unit-editor-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; }
+.nota-product-price > span { position: absolute; inset: 50% auto auto 20px; transform: translateY(-50%); color: var(--nota-muted); pointer-events: none; }
+.nota-page .nota-product-price input { padding-inline-start: 56px; }
+#nota-product-price-hint { font-weight: 400; }
+
+@media (max-width: 760px) {
+  .nota-editor-dialog { --product-dialog-height: calc(100dvh - 24px); }
+  .nota-editor-dialog :is(header, footer, .nota-product-fields, .nota-profile-fields) { padding: 14px 16px; }
+  .nota-editor-dialog header { min-height: 0; }
+  .nota-editor-dialog h2 { font-size: 22px; }
+  .nota-page .nota-editor-dialog footer button { min-height: 48px; font-size: 16px; }
+  .nota-product-fields { gap: 16px; }
+  .nota-product-icon-grid { gap: 5px; }
+  .nota-product-icon-grid label { min-height: 49px; border-radius: 12px; }
+  .nota-product-icon-grid .nota-item-icon { width: min(100%, 42px); height: 42px; border-radius: 10px; }
+  .nota-product-icon-grid .nota-icon { width: 23px; height: 23px; }
+  .nota-page .nota-product-fields input:not([type="radio"]), .nota-page .nota-unit-trigger { min-height: 48px; font-size: 16px; }
+}
+
+@media (max-width: 420px) {
+  .nota-profile-photo .nota-avatar { width: 52px; height: 52px; }
+}
 
 .nota-customer-layout { display: grid; grid-template-columns: minmax(250px, 35%) minmax(0, 1fr); gap: 25px; }
 .nota-customer-list, .nota-customer-detail { display: grid; gap: 10px; align-content: start; }
@@ -505,9 +643,18 @@
 }
 
 @media screen and (max-width: 390px) {
-  .nota-account > strong { font-size: 13px; }
-  .nota-account .nota-avatar { display: none; }
+  .nota-account .nota-profile-trigger { gap: 6px; font-size: 13px; }
   .nota-page .nota-tools button, .nota-page .nota-export { white-space: normal; }
   .nota-products-tools .nota-categories { flex-wrap: wrap; }
   .nota-sync-counts > div { font-size: 14px; }
+}
+
+@media screen and (max-width: 1400px) {
+  .nota-item-unit-filters { gap: 6px; }
+  .nota-page .nota-item-unit-filters button { padding-inline: 11px; font-size: 16px; }
+}
+
+@media screen and (max-width: 420px) {
+  .nota-item-unit-filters { gap: 3px; }
+  .nota-page .nota-item-unit-filters button { padding-inline: 4px; font-size: 13px; }
 }

@@ -69,7 +69,10 @@ function customer(row) {
 }
 
 function icon(category) {
-  const icons = { Telur: "egg", Beras: "grain", Tepung: "grain", Minyak: "oil" };
+  const icons = {
+    Telur: "egg", Beras: "grain", Minyak: "oil", Gula: "candy",
+    Tepung: "bread", "Mi instan": "noodles", Kopi: "coffee", Minuman: "bottle",
+  };
   return Object.hasOwn(icons, category) ? icons[category] : "box";
 }
 
@@ -105,6 +108,7 @@ async function atomic(work) {
 
 async function snapshot(client) {
   const { rows: products } = await client.query("SELECT * FROM products ORDER BY id");
+  const { rows: productUnits } = await client.query("SELECT name FROM product_units ORDER BY LOWER(name)");
   const { rows: customers } = await client.query("SELECT * FROM customers ORDER BY id");
   const { rows: sales } = await client.query(`
     SELECT t.*, COALESCE(s.status, 'processed') AS sync_status,
@@ -118,7 +122,7 @@ async function snapshot(client) {
   const { rows: settings } = await client.query("SELECT name, value FROM dashboard_settings");
   const legacyCustomer = { name: "Pelanggan umum", owner: "", area: "", initial: "P" };
   return {
-    items: products.map(product), customers: customers.map(customer),
+    items: products.map(product), customers: customers.map(customer), productUnits: productUnits.map(({ name }) => name),
     receipts: sales.map((sale) => ({
       number: sale.invoice_number, clientId: sale.client_transaction_id, createdAt: sale.transaction_date,
       date: dateFormat.format(sale.transaction_date), time: timeFormat.format(sale.transaction_date).replace(":", "."),
@@ -154,6 +158,18 @@ router.use((req, _res, next) => {
 });
 
 router.get("/", async (_req, res) => reply(res, await consistentSnapshot()));
+
+async function saveProductUnit(client, value) {
+  const name = text(value, "Satuan", 32, true);
+  const { rows: [unit] } = await client.query(`
+    INSERT INTO product_units (name) VALUES ($1)
+    ON CONFLICT (LOWER(name)) DO UPDATE SET name = product_units.name
+    RETURNING name
+  `, [name]);
+  return unit;
+}
+
+router.post("/product-units", async (req, res) => reply(res, await saveProductUnit(pool, req.body.name)));
 
 router.post("/customers", async (req, res) => {
   const { rows: [row] } = await pool.query("INSERT INTO customers (name, owner, phone, address) VALUES ($1,$2,$3,$4) RETURNING *", customerInput(req.body));
@@ -368,14 +384,16 @@ router.post("/backup", async (_req, res) => {
 });
 
 router.post("/restore", async (req, res) => {
-  const { version, items, customers, receipts } = req.body;
-  if (version !== 2 || ![items, customers, receipts].every(Array.isArray) ||
-      items.length > 10000 || customers.length > 10000 || receipts.length > 25000) fail("File backup tidak valid.");
+  const { version, items, customers, receipts, productUnits = [] } = req.body;
+  if (version !== 2 || ![items, customers, receipts, productUnits].every(Array.isArray) ||
+      items.length > 10000 || customers.length > 10000 || receipts.length > 25000 ||
+      productUnits.length > 10000) fail("File backup tidak valid.");
   const paymentStates = receipts.map(restorePaymentState);
   await atomic(async (client) => {
     await client.query("LOCK TABLE customers, products, transactions IN SHARE ROW EXCLUSIVE MODE");
     const { rows: [state] } = await client.query("SELECT EXISTS (SELECT FROM customers UNION ALL SELECT FROM products UNION ALL SELECT FROM transactions) AS occupied");
     if (state.occupied) fail("Pemulihan membutuhkan database kosong agar data dan catatan stok yang ada tetap aman.", 409);
+    for (const unit of productUnits) await saveProductUnit(client, unit);
     const productIds = new Map();
     const customerIds = new Map();
     for (const item of items) {

@@ -9,6 +9,11 @@ const isProductsPage = path === '' || path === '/produk'
 const isReceiptPage = isProductsPage || path === '/nota-baru'
 
 if (isReceiptPage) document.title = (isProductsPage ? 'Produk dan Stok' : 'Buat Nota') + ' | Toko Indo Telur'
+if (isReceiptPage && import.meta.env.PROD && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.register(import.meta.env.BASE_URL + 'service-worker.js').catch((error) => {
+    console.warn('Halaman belum bisa disiapkan untuk penggunaan offline.', error)
+  })
+}
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>

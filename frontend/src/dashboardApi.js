@@ -17,6 +17,7 @@ export async function dashboardRequest(path = '', method = 'GET', body, signal) 
   const content = await response.json().catch(() => null)
   if (!response.ok || !content?.success) {
     throw Object.assign(new Error(content?.message || 'Server belum siap. Coba lagi.'), {
+      status: response.status,
       offline: response.status >= 500,
     })
   }

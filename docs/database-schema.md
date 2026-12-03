@@ -1,6 +1,6 @@
 # Database Schema — Toko Indo Telur
 
-Dokumentasi skema database PostgreSQL untuk sistem kasir dan inventori Toko Indo Telur, mencakup migration `001_initial_schema.sql`, `002_dashboard.sql`, `003_payment_workflow.sql`, `004_fix_payment_state_constraint.sql`, dan `005_webhook_deliveries.sql`.
+Dokumentasi skema database PostgreSQL untuk sistem kasir dan inventori Toko Indo Telur, dari migration `001_initial_schema.sql` hingga `006_product_units.sql`.
 
 ## ERD (Entity Relationship Diagram)
 
@@ -185,6 +185,10 @@ Menyimpan pelacakan outbox dan idempotensi pengiriman balasan webhook WhatsApp a
 
 ---
 
+### 9. `product_units` (Ditambahkan pada `006_product_units.sql`)
+
+Menyimpan nama satuan tambahan untuk dropdown produk. Nama maksimal 32 karakter, wajib terisi, dan unik tanpa membedakan huruf besar dan kecil. Daftar ini ikut diekspor dalam backup JSON v2 melalui properti `productUnits`. Backup lama tanpa properti tersebut tetap bisa dipulihkan.
+
 ## Aturan Mutasi Stok & Penegakan Integritas Data
 
 1. **Pembuatan Produk Baru:**
@@ -236,4 +240,4 @@ npm.cmd run db:verify  # Memverifikasi 8 tabel aplikasi, sequence invoice, forei
 
 ### Catatan Pemeliharaan Migration
 1. Skrip `backend/scripts/verify-database.js` memverifikasi 8 tabel aplikasi (`customers`, `dashboard_settings`, `products`, `transactions`, `transaction_items`, `stock_movements`, `sync_records`, `webhook_deliveries`), sequence `dashboard_invoice_seq`, foreign key, constraint stok, constraint status pembayaran (`ck_transactions_payment_state`), serta constraint unique `(provider, external_message_id)` dan status `webhook_deliveries`.
-2. Perubahan skema database di masa mendatang wajib dibuat melalui file migrasi baru (misalnya `006_xxx.sql`), tidak diperkenankan mengubah file migrasi `001` sampai `005` karena mekanisme checksum SHA-256 pada tabel `schema_migrations` akan menolak file yang berubah.
+2. Perubahan skema database di masa mendatang wajib dibuat melalui file migrasi baru. Mekanisme checksum SHA-256 pada tabel `schema_migrations` menolak perubahan isi pada file yang sudah dijalankan.

@@ -35,6 +35,7 @@ try {
   );
   await pool.query(await readFile(new URL("../src/database/migrations/003_payment_workflow.sql", import.meta.url), "utf8"));
   await pool.query(await readFile(new URL("../src/database/migrations/004_fix_payment_state_constraint.sql", import.meta.url), "utf8"));
+  await pool.query(await readFile(new URL("../src/database/migrations/006_product_units.sql", import.meta.url), "utf8"));
   const { rows: [legacyUnpaid] } = await pool.query("SELECT payment_method, paid_at FROM transactions WHERE client_transaction_id=$1", [legacyUnpaidId]);
   assert.equal(legacyUnpaid.payment_method, null);
   assert.equal(legacyUnpaid.paid_at, null);
@@ -179,9 +180,18 @@ try {
 
   await request("/products/" + product.key, "DELETE");
   await request("/receipts", "POST", { ...draft, clientId: randomUUID() }, 409);
+  await request("/product-units", "POST", { name: "   " }, 400);
+  const [unit, duplicateUnit] = await Promise.all([
+    request("/product-units", "POST", { name: "botol" }),
+    request("/product-units", "POST", { name: "BOTOL" }),
+  ]);
+  assert.equal(unit.name.toLowerCase(), "botol");
+  assert.equal(duplicateUnit.name, unit.name);
+  assert.deepEqual((await request()).productUnits, [unit.name]);
   const backup = await request("/backup", "POST");
   assert.equal(backup.version, 2);
   assert.ok(backup.lastBackup);
+  assert.deepEqual(backup.productUnits, [unit.name]);
   const transferredReceiptIndex = backup.receipts.findIndex((receipt) => receipt.number === first.number);
   assert.notEqual(transferredReceiptIndex, -1);
   const backedUpTransfer = backup.receipts[transferredReceiptIndex];
@@ -190,7 +200,7 @@ try {
 
   // Reset fixtures only after proving this pool is using the schema created above.
   await pool.query(`TRUNCATE "${schema}".sync_records, "${schema}".stock_movements, "${schema}".transaction_items,
-    "${schema}".transactions, "${schema}".products, "${schema}".customers RESTART IDENTITY`);
+    "${schema}".transactions, "${schema}".products, "${schema}".customers, "${schema}".product_units RESTART IDENTITY`);
   const invalid = structuredClone(backup);
   invalid.receipts[transferredReceiptIndex] = { ...invalid.receipts[transferredReceiptIndex], total: 0 };
   await request("/restore", "POST", invalid, 400);
@@ -219,13 +229,14 @@ try {
 
   await request("/restore", "POST", { ...backup, version: 1 }, 400);
   await request("/restore", "POST", { ...backup, receipts: [null] }, 400);
-  for (const table of ["customers", "products", "transactions", "transaction_items", "stock_movements", "sync_records"]) {
+  for (const table of ["customers", "products", "transactions", "transaction_items", "stock_movements", "sync_records", "product_units"]) {
     assert.equal((await pool.query(`SELECT COUNT(*)::int AS count FROM "${schema}".${table}`)).rows[0].count, 0);
   }
 
   const historicalBackup = structuredClone(backup);
   for (const receipt of historicalBackup.receipts) delete receipt.paidAt;
   const restored = await request("/restore", "POST", historicalBackup);
+  assert.deepEqual(restored.productUnits, [unit.name]);
   assert.equal(restored.items[0].stock, 2);
   assert.equal(restored.items[0].archived, true);
   const restoredTransfer = restored.receipts.find((receipt) => receipt.number === first.number);
