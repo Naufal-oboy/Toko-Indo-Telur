@@ -24,7 +24,7 @@ Sistem Nota Digital & Chatbot Toko Indo Telur adalah aplikasi kasir berbasis web
 | **Implemented** | Frontend Dashboard Kasir | Antarmuka React 19 + Vite: pembuatan nota 3-langkah (pelanggan, barang, simpan), riwayat nota terfilter, ekspor CSV, manajemen produk dan pelanggan, serta antarmuka backup/restore JSON. Antarmuka pembayaran di frontend belum dihubungkan ke `PATCH /api/dashboard/receipts/:number/payment`. |
 | **Implemented** | Ekspor Riwayat CSV | Mengunduh file `.csv` riwayat nota langsung dari browser. |
 | **Implemented** | AI Intent Classification & Product Matcher | Layanan FastAPI (publik di `https://winsencoded-toko-indo-telur-ai.hf.space`): klasifikasi 5 kelas intent (`sapaan`, `format_pesanan`, `cek_stok`, `cek_harga`, `lainnya`) dengan model `tfidf_linear_svc` hasil retraining dataset handoff Data Science (`Accuracy 0.9583`, `Macro-F1 0.9599` pada 48 sampel uji terdeduplikasi; data dummy sintetis, bukan performa produksi), pencocokan produk toleran typo via RapidFuzz, dan saran balasan Gemini dengan *factuality guard*. |
-| **Partially Implemented** | Integrasi Chatbot Backend & Webhook WhatsApp (`/api/chatbot/*`) | Express terhubung ke AI Service publik, membaca katalog aktif PostgreSQL secara *read-only* (`BR-08`), memvalidasi signature Meta (`X-Hub-Signature-256`), melacak status pengiriman (`pending`, `processing`, `sent`, `failed`, `unknown`) di PostgreSQL `webhook_deliveries`, mendukung retry menggunakan balasan tersimpan tanpa memanggil ulang AI, serta menyediakan outbound Meta Graph API. Teruji dengan mock AI/Meta dan `--live` ke AI Service publik; pengiriman live ke nomor WhatsApp nyata belum diuji, `/api/chatbot/settings` masih in-memory, dan rute admin chatbot belum berautentikasi. |
+| **Partially Implemented** | Integrasi Chatbot Backend & Webhook WhatsApp (`/api/chatbot/*`) | Express terhubung ke AI Service publik, membaca katalog aktif PostgreSQL secara *read-only* (`BR-08`), memvalidasi signature Meta (`X-Hub-Signature-256`), melacak status pengiriman (`pending`, `processing`, `sent`, `failed`, `unknown`) di PostgreSQL `webhook_deliveries`, mendukung retry menggunakan balasan tersimpan tanpa memanggil ulang AI, serta menyediakan outbound Meta Graph API. Endpoint administrasi memakai `CHATBOT_ADMIN_API_KEY`; webhook Meta tetap publik dengan validasi khususnya; simulator nonaktif secara default dan ditolak di production. |
 | **Implemented** | Nota Offline & Sinkronisasi | Setelah dibuka online, versi build dapat dibuka ulang untuk membuat nota dengan katalog dan pelanggan terakhir. Gunakan menu Sinkron untuk mengirim antrean atau meninjau nota yang ditolak. |
 | **Partially Implemented** | Berbagi Nota Digital | Berbagi teks nota via Web Share API atau clipboard/TXT. Ekspor format PDF atau gambar belum tersedia. |
 | **Needs Testing** | Cetak Struk 58 mm | CSS print layout 58 mm tersedia; uji fisik printer Bluetooth Iware ZJ-5809 belum terverifikasi. |
@@ -335,15 +335,15 @@ Pengujian yang sudah dapat dijalankan dan diverifikasi di repository ini:
 | `POST` | `/api/dashboard/backup` | Unduh cadangan JSON produk, pelanggan, nota, dan stok terkini |
 | `POST` | `/api/dashboard/restore` | Pulihkan cadangan JSON ke database kosong |
 | `GET` | `/api/chatbot/health` | Memeriksa koneksi Express ke AI Service dan status konfigurasi non-rahasia |
-| `GET` | `/api/chatbot/settings` | Membaca status toggle `auto_reply_stock_enabled` (in-memory) |
-| `PUT` | `/api/chatbot/settings` | Mengubah toggle jawaban stok otomatis (`auto_reply_stock_enabled`) |
+| `GET` | `/api/chatbot/settings` | Membaca status toggle `auto_reply_stock_enabled`; memerlukan Admin API Key |
+| `PUT` | `/api/chatbot/settings` | Mengubah toggle jawaban stok otomatis; memerlukan Admin API Key |
 | `POST` | `/api/chatbot/predict-intent` | Validasi pesan dan meneruskan prediksi intent ke AI Service |
-| `POST` | `/api/chatbot/respond` | Membaca produk aktif PostgreSQL secara *read-only*, memanggil AI Service, dan menyediakan fallback darurat backend |
-| `GET` | `/api/chatbot/deliveries` | Memeriksa daftar status pengiriman balasan webhook (`pending`, `processing`, `sent`, `failed`, `unknown`) tanpa nomor HP mentah |
-| `GET` | `/api/chatbot/deliveries/:id` | Detail status delivery webhook dan jumlah percobaan (`attempt_count`) |
-| `POST` | `/api/chatbot/deliveries/:id/retry` | Retry terkontrol memakai balasan tersimpan tanpa memanggil AI ulang; menolak `sent` dan butuh konfirmasi untuk `unknown` |
+| `POST` | `/api/chatbot/respond` | Membaca katalog *read-only*, memanggil AI/fallback; memerlukan Admin API Key |
+| `GET` | `/api/chatbot/deliveries` | Daftar status delivery tanpa nomor HP mentah; memerlukan Admin API Key |
+| `GET` | `/api/chatbot/deliveries/:id` | Detail delivery dan percobaan; memerlukan Admin API Key |
+| `POST` | `/api/chatbot/deliveries/:id/retry` | Retry terkontrol; memerlukan Admin API Key |
 | `GET` | `/api/chatbot/webhook` | Verifikasi webhook Meta WhatsApp Cloud API (`hub.verify_token` & `hub.challenge`) |
-| `POST` | `/api/chatbot/webhook` | Menerima payload webhook Meta (`X-Hub-Signature-256`) atau simulator dengan pelacakan outbox PostgreSQL & outbound Meta Graph API |
+| `POST` | `/api/chatbot/webhook` | Menerima webhook Meta publik dengan HMAC; simulator hanya saat `CHATBOT_SIMULATOR_ENABLED=true` di non-production |
 
 ### AI Service FastAPI (Port 8000 / Publik: `https://winsencoded-toko-indo-telur-ai.hf.space`)
 
@@ -374,7 +374,7 @@ Pengujian yang sudah dapat dijalankan dan diverifikasi di repository ini:
 ## Roadmap Pengembangan Berikutnya
 
 1. **Pengujian Fisik Printer Thermal:** Verifikasi koneksi Bluetooth dan hasil cetakan nota 58 mm pada printer fisik Iware ZJ-5809.
-2. **Pengujian Live WhatsApp & Hardening Settings/Admin:** Melakukan uji live webhook dengan kredensial nomor uji Meta WhatsApp Cloud API (`WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`), memindahkan `auto_reply_stock_enabled` dari memori ke PostgreSQL, serta menambahkan autentikasi admin pada `/api/chatbot/settings` dan `/api/chatbot/deliveries*`.
+2. **Pengujian Live WhatsApp & Penyimpanan Settings:** Melakukan uji live webhook dengan kredensial nomor uji Meta WhatsApp Cloud API (`WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`) dan memindahkan `auto_reply_stock_enabled` dari memori ke PostgreSQL. Endpoint admin sudah memakai `CHATBOT_ADMIN_API_KEY`, sementara webhook Meta tetap publik dengan HMAC.
 3. **Integrasi Pembayaran Frontend:** Menghubungkan antarmuka kasir frontend dengan endpoint `PATCH /api/dashboard/receipts/:number/payment`.
 4. **Penyempurnaan Mode Offline:** Mengevaluasi pengelolaan perubahan katalog dan pelanggan dari beberapa perangkat. Versi saat ini sudah menyediakan pembuatan nota offline dengan salinan katalog terakhir.
 5. **Analisis Data Transaksi UMKM:** Melakukan analisis eksploratori (EDA) dan evaluasi ulang model bila data transaksi/percakapan riil UMKM yang berizin tersedia.

@@ -331,9 +331,13 @@ const originalAppSecret = process.env.WHATSAPP_APP_SECRET;
 const originalAccessToken = process.env.WHATSAPP_ACCESS_TOKEN;
 const originalPhoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
 const originalPgOptions = process.env.PGOPTIONS;
+const originalAdminApiKey = process.env.CHATBOT_ADMIN_API_KEY;
+const originalSimulatorEnabled = process.env.CHATBOT_SIMULATOR_ENABLED;
+const originalNodeEnv = process.env.NODE_ENV;
 
 const testVerifyToken = "test-wa-verify-token";
 const testAppSecret = "test-wa-app-secret-only-for-test";
+const testAdminApiKey = "test-chatbot-admin-key-only-for-test";
 
 let mockAi;
 let adminPool;
@@ -368,6 +372,9 @@ process.env.WHATSAPP_VERIFY_TOKEN = testVerifyToken;
 process.env.WHATSAPP_APP_SECRET = testAppSecret;
 process.env.WHATSAPP_ACCESS_TOKEN = "";
 process.env.WHATSAPP_PHONE_NUMBER_ID = "";
+process.env.CHATBOT_ADMIN_API_KEY = testAdminApiKey;
+process.env.CHATBOT_SIMULATOR_ENABLED = "true";
+process.env.NODE_ENV = "test";
 
 ({ pool } = await import("../src/config/database.js"));
 const {
@@ -446,6 +453,16 @@ async function request(method, path, body, { headers = {}, rawText } = {}) {
   return { status: response.status, text, body: json };
 }
 
+function adminRequest(method, path, body, options = {}) {
+  return request(method, path, body, {
+    ...options,
+    headers: {
+      Authorization: `Bearer ${testAdminApiKey}`,
+      ...options.headers,
+    },
+  });
+}
+
 try {
   console.log(`Testing Express chatbot routes against ${useLiveAi ? "LIVE" : "MOCK"} AI (${process.env.AI_SERVICE_URL})...`);
 
@@ -460,20 +477,53 @@ try {
   assert.ok(!health.text.includes(testAppSecret));
   console.log("OK: GET /api/chatbot/health (AI reachable + no secrets exposed)");
 
-  // 2. Settings GET/PUT (Risiko #3)
-  const badSetting = await request("PUT", "/api/chatbot/settings", {
+  // 2. Admin API key protection and settings toggle (Risiko #3)
+  const missingAdminKey = await request("GET", "/api/chatbot/settings");
+  assert.equal(missingAdminKey.status, 401);
+  assert.ok(!missingAdminKey.text.includes(testAdminApiKey));
+
+  const unauthenticatedAdminRoutes = [
+    ["PUT", "/api/chatbot/settings", { auto_reply_stock_enabled: true }],
+    ["POST", "/api/chatbot/respond", { message: "halo" }],
+    ["GET", "/api/chatbot/deliveries"],
+    ["GET", "/api/chatbot/deliveries/1"],
+    ["POST", "/api/chatbot/deliveries/1/retry", {}],
+  ];
+  for (const [method, path, body] of unauthenticatedAdminRoutes) {
+    const response = await request(method, path, body);
+    assert.equal(response.status, 401, `${method} ${path} must require an admin API key`);
+    assert.ok(!response.text.includes(testAdminApiKey));
+  }
+
+  const incorrectAdminKey = await request("GET", "/api/chatbot/settings", undefined, {
+    headers: { Authorization: "Bearer incorrect-admin-key" },
+  });
+  assert.equal(incorrectAdminKey.status, 401);
+
+  const configuredAdminKey = await adminRequest("GET", "/api/chatbot/settings");
+  assert.equal(configuredAdminKey.status, 200);
+  assert.equal(configuredAdminKey.body.success, true);
+  assert.ok(!configuredAdminKey.text.includes(testAdminApiKey));
+
+  const savedAdminKey = process.env.CHATBOT_ADMIN_API_KEY;
+  delete process.env.CHATBOT_ADMIN_API_KEY;
+  const unconfiguredAdminKey = await request("GET", "/api/chatbot/settings");
+  assert.equal(unconfiguredAdminKey.status, 503);
+  process.env.CHATBOT_ADMIN_API_KEY = savedAdminKey;
+
+  const badSetting = await adminRequest("PUT", "/api/chatbot/settings", {
     auto_reply_stock_enabled: "bukan-boolean",
   });
   assert.equal(badSetting.status, 400);
   assert.equal(badSetting.body.success, false);
 
-  const disableStock = await request("PUT", "/api/chatbot/settings", {
+  const disableStock = await adminRequest("PUT", "/api/chatbot/settings", {
     auto_reply_stock_enabled: false,
   });
   assert.equal(disableStock.status, 200);
   assert.equal(disableStock.body.data.auto_reply_stock_enabled, false);
 
-  const stockWhenDisabled = await request("POST", "/api/chatbot/respond", {
+  const stockWhenDisabled = await adminRequest("POST", "/api/chatbot/respond", {
     message: "stok telur ada?",
     products: sampleProducts,
   });
@@ -482,8 +532,8 @@ try {
   assert.equal(stockWhenDisabled.body.data.auto_reply_stock_enabled, false);
   assert.equal(stockWhenDisabled.body.data.fallback_reason, "auto_reply_stock_disabled");
 
-  await request("PUT", "/api/chatbot/settings", { auto_reply_stock_enabled: true });
-  const stockWhenEnabled = await request("POST", "/api/chatbot/respond", {
+  await adminRequest("PUT", "/api/chatbot/settings", { auto_reply_stock_enabled: true });
+  const stockWhenEnabled = await adminRequest("POST", "/api/chatbot/respond", {
     message: "stok telur ada?",
     products: sampleProducts,
   });
@@ -491,7 +541,7 @@ try {
   assert.equal(stockWhenEnabled.body.data.intent, "cek_stok");
   assert.equal(stockWhenEnabled.body.data.auto_reply_stock_enabled, true);
   assert.equal(stockWhenEnabled.body.data.query_status, "matched");
-  console.log("OK: PUT /api/chatbot/settings + Risiko #3 stock auto-reply toggle");
+  console.log("OK: Admin API key protection + PUT /api/chatbot/settings stock auto-reply toggle");
 
   // 3. Predict intent valid & invalid (TC-10 through backend)
   const invalidIntentEmpty = await request("POST", "/api/chatbot/predict-intent", { message: "   " });
@@ -514,48 +564,48 @@ try {
   console.log("OK: POST /api/chatbot/predict-intent (valid + invalid)");
 
   // 4. Respond chatbot scenarios & input validation (TC-07, TC-08, TC-10)
-  const invalidRespond = await request("POST", "/api/chatbot/respond", { message: "" });
+  const invalidRespond = await adminRequest("POST", "/api/chatbot/respond", { message: "" });
   assert.equal(invalidRespond.status, 400);
 
-  const invalidProductsType = await request("POST", "/api/chatbot/respond", {
+  const invalidProductsType = await adminRequest("POST", "/api/chatbot/respond", {
     message: "halo",
     products: "bukan-array",
   });
   assert.equal(invalidProductsType.status, 400);
 
-  const invalidFlagType = await request("POST", "/api/chatbot/respond", {
+  const invalidFlagType = await adminRequest("POST", "/api/chatbot/respond", {
     message: "halo",
     use_generative: "false",
   });
   assert.equal(invalidFlagType.status, 400);
 
-  const invalidSimulateFlag = await request("POST", "/api/chatbot/respond", {
+  const invalidSimulateFlag = await adminRequest("POST", "/api/chatbot/respond", {
     message: "halo",
     simulate_failure: "false",
   });
   assert.equal(invalidSimulateFlag.status, 400);
 
-  const invalidProductSchema = await request("POST", "/api/chatbot/respond", {
+  const invalidProductSchema = await adminRequest("POST", "/api/chatbot/respond", {
     message: "harga gula berapa?",
     products: [{ id: 1, name: "Gula", price: -500, stock: 5, unit: "kg", is_active: true }],
   });
   assert.equal(invalidProductSchema.status, 422);
 
-  const greetingRes = await request("POST", "/api/chatbot/respond", {
+  const greetingRes = await adminRequest("POST", "/api/chatbot/respond", {
     message: "halo",
     products: sampleProducts,
   });
   assert.equal(greetingRes.status, 200);
   assert.equal(greetingRes.body.data.intent, "sapaan");
 
-  const orderRes = await request("POST", "/api/chatbot/respond", {
+  const orderRes = await adminRequest("POST", "/api/chatbot/respond", {
     message: "mau pesan",
     products: sampleProducts,
   });
   assert.equal(orderRes.status, 200);
   assert.equal(orderRes.body.data.intent, "format_pesanan");
 
-  const priceRes = await request("POST", "/api/chatbot/respond", {
+  const priceRes = await adminRequest("POST", "/api/chatbot/respond", {
     message: "harga gulaa berapa?",
     products: sampleProducts,
   });
@@ -563,21 +613,21 @@ try {
   assert.equal(priceRes.body.data.intent, "cek_harga");
   assert.ok(priceRes.body.data.reply.includes("17.500"));
 
-  const unknownIntentRes = await request("POST", "/api/chatbot/respond", {
+  const unknownIntentRes = await adminRequest("POST", "/api/chatbot/respond", {
     message: "asdfghjkl 12345",
     products: sampleProducts,
   });
   assert.equal(unknownIntentRes.status, 200);
   assert.equal(unknownIntentRes.body.data.intent, "lainnya");
 
-  const notFoundProductRes = await request("POST", "/api/chatbot/respond", {
+  const notFoundProductRes = await adminRequest("POST", "/api/chatbot/respond", {
     message: "stok emas batangan ada?",
     products: sampleProducts,
   });
   assert.equal(notFoundProductRes.status, 200);
   assert.equal(notFoundProductRes.body.data.query_status, "not_found");
 
-  const simFailRes = await request("POST", "/api/chatbot/respond", {
+  const simFailRes = await adminRequest("POST", "/api/chatbot/respond", {
     message: "harga gula berapa?",
     products: sampleProducts,
     simulate_failure: true,
@@ -589,7 +639,7 @@ try {
 
   // 5. Read-only PostgreSQL catalog check (BR-08) without products in payload
   if (schemaCreated) {
-    const pgPriceRes = await request("POST", "/api/chatbot/respond", {
+    const pgPriceRes = await adminRequest("POST", "/api/chatbot/respond", {
       message: "harga telur ayam berapa?",
     });
     assert.equal(pgPriceRes.status, 200);
@@ -598,7 +648,7 @@ try {
     assert.equal(pgPriceRes.body.data.matched_product?.name, "Telur Ayam Ras 1 Rak");
     assert.ok(pgPriceRes.body.data.reply.includes("58.000"));
 
-    const pgInactiveRes = await request("POST", "/api/chatbot/respond", {
+    const pgInactiveRes = await adminRequest("POST", "/api/chatbot/respond", {
       message: "harga telur bebek nonaktif berapa?",
     });
     assert.equal(pgInactiveRes.status, 200);
@@ -778,7 +828,15 @@ try {
   assert.equal(metaEmptyTextRes.status, 400);
   console.log("OK: POST /api/chatbot/webhook Meta signature (503/401/200), dedup, status & unsupported type");
 
-  // 8. Simulator & unrecognized webhook payloads
+  // 8. Simulator is opt-in outside production; signed Meta webhooks remain public
+  process.env.CHATBOT_SIMULATOR_ENABLED = "false";
+  const simulatorDisabled = await request("POST", "/api/chatbot/webhook", {
+    message: "mau pesan",
+    sender_id: "sim-disabled",
+  });
+  assert.equal(simulatorDisabled.status, 403);
+
+  process.env.CHATBOT_SIMULATOR_ENABLED = "true";
   const simWebhook = await request("POST", "/api/chatbot/webhook", {
     message: "mau pesan",
     sender_id: "sim-01",
@@ -788,15 +846,23 @@ try {
   assert.equal(simWebhook.body.data.provider, "simulator");
   assert.equal(simWebhook.body.data.chatbot.intent, "format_pesanan");
 
+  process.env.NODE_ENV = "production";
+  const simulatorInProduction = await request("POST", "/api/chatbot/webhook", {
+    message: "mau pesan",
+    sender_id: "sim-production",
+  });
+  assert.equal(simulatorInProduction.status, 403);
+  process.env.NODE_ENV = "test";
+
   const unrecognizedWebhook = await request("POST", "/api/chatbot/webhook", {
     unknown_field: "value",
   });
   assert.equal(unrecognizedWebhook.status, 400);
-  console.log("OK: Simulator & unrecognized webhook handling");
+  console.log("OK: Simulator opt-in, production restriction & unrecognized webhook handling");
 
   // 9. Delivery reliability, retry, & outbox persistence (local mock Meta Graph API)
   if (!useLiveAi) {
-    const err500Res = await request("POST", "/api/chatbot/respond", {
+    const err500Res = await adminRequest("POST", "/api/chatbot/respond", {
       message: "__error_500_test__",
       products: sampleProducts,
     });
@@ -806,7 +872,7 @@ try {
     assert.equal(err500Res.body.data.fallback_reason, "ai_service_http_500");
 
     process.env.AI_SERVICE_TIMEOUT_MS = "50";
-    const timeoutRes = await request("POST", "/api/chatbot/respond", {
+    const timeoutRes = await adminRequest("POST", "/api/chatbot/respond", {
       message: "__timeout_test__",
       products: sampleProducts,
     });
@@ -817,7 +883,7 @@ try {
     process.env.AI_SERVICE_TIMEOUT_MS = "20000";
 
     process.env.AI_SERVICE_URL = "http://127.0.0.1:1";
-    const downRes = await request("POST", "/api/chatbot/respond", {
+    const downRes = await adminRequest("POST", "/api/chatbot/respond", {
       message: "halo",
       products: sampleProducts,
     });
@@ -918,7 +984,7 @@ try {
       assert.equal(mockMetaSendCalls, callsAfterOk);
       assert.equal(mockAiRespondCalls, aiCallsAfterOk);
 
-      const retrySentDenied = await request(
+      const retrySentDenied = await adminRequest(
         "POST",
         `/api/chatbot/deliveries/${okRes.body.data.delivery_record.id}/retry`,
         {},
@@ -949,7 +1015,7 @@ try {
         assert.equal(defDup.body.data.reason, "delivery_failed_definitively");
         assert.equal(mockMetaSendCalls, callsBeforeDup);
 
-        const retryFailedDenied = await request(
+        const retryFailedDenied = await adminRequest(
           "POST",
           `/api/chatbot/deliveries/${defRes.body.data.delivery_record.id}/retry`,
           {},
@@ -1007,7 +1073,7 @@ try {
         metaGraphBaseUrl: mockProviderUrl,
       });
       process.env.WHATSAPP_PHONE_NUMBER_ID = "ok";
-      const controlledRetryRes = await request(
+      const controlledRetryRes = await adminRequest(
         "POST",
         `/api/chatbot/deliveries/${unreachDeliveryId}/retry`,
         {},
@@ -1043,7 +1109,7 @@ try {
       assert.equal(timeoutDup.body.data.reason, "delivery_status_unknown");
       assert.equal(mockMetaSendCalls, callsBeforeTimeoutDup);
 
-      const unknownRetryBlocked = await request(
+      const unknownRetryBlocked = await adminRequest(
         "POST",
         `/api/chatbot/deliveries/${timeoutDlvRes.body.data.delivery_record.id}/retry`,
         {},
@@ -1052,12 +1118,12 @@ try {
 
       // 9.6 Persistence across simulated restart (clear in-memory state, inspect PostgreSQL via API)
       resetProcessedWebhookMessages();
-      const deliveriesList = await request("GET", "/api/chatbot/deliveries?status=unknown");
+      const deliveriesList = await adminRequest("GET", "/api/chatbot/deliveries?status=unknown");
       assert.equal(deliveriesList.status, 200);
       assert.ok(deliveriesList.body.data.some((d) => d.external_message_id === "wamid.dlv.timeout"));
       assert.ok(!deliveriesList.text.includes("6281111111111"));
 
-      const detailRes = await request(
+      const detailRes = await adminRequest(
         "GET",
         `/api/chatbot/deliveries/${timeoutDlvRes.body.data.delivery_record.id}`,
       );
@@ -1103,6 +1169,15 @@ try {
 
   if (originalPgOptions === undefined) delete process.env.PGOPTIONS;
   else process.env.PGOPTIONS = originalPgOptions;
+
+  if (originalAdminApiKey === undefined) delete process.env.CHATBOT_ADMIN_API_KEY;
+  else process.env.CHATBOT_ADMIN_API_KEY = originalAdminApiKey;
+
+  if (originalSimulatorEnabled === undefined) delete process.env.CHATBOT_SIMULATOR_ENABLED;
+  else process.env.CHATBOT_SIMULATOR_ENABLED = originalSimulatorEnabled;
+
+  if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+  else process.env.NODE_ENV = originalNodeEnv;
 
   if (server) {
     await new Promise((resolve) => server.close(resolve));
