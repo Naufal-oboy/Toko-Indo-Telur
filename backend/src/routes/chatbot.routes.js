@@ -11,18 +11,27 @@ import {
   updateChatbotSettings,
   verifyWhatsappWebhook,
 } from "../controllers/chatbot.controller.js";
+import {
+  requireChatbotAdminApiKey,
+  requireChatbotSimulator,
+} from "../middleware/chatbot-security.middleware.js";
 
 const router = Router();
 
 router.get("/health", getChatbotHealth);
-router.get("/settings", getChatbotSettings);
-router.put("/settings", updateChatbotSettings);
+router.get("/settings", requireChatbotAdminApiKey, getChatbotSettings);
+router.put("/settings", requireChatbotAdminApiKey, updateChatbotSettings);
 router.post("/predict-intent", predictChatbotIntent);
-router.post("/respond", respondChatbot);
-router.get("/deliveries", getChatbotDeliveries);
-router.get("/deliveries/:id", getChatbotDeliveryDetail);
-router.post("/deliveries/:id/retry", retryChatbotDelivery);
+router.post("/respond", requireChatbotAdminApiKey, respondChatbot);
+router.get("/deliveries", requireChatbotAdminApiKey, getChatbotDeliveries);
+router.get("/deliveries/:id", requireChatbotAdminApiKey, getChatbotDeliveryDetail);
+router.post("/deliveries/:id/retry", requireChatbotAdminApiKey, retryChatbotDelivery);
 router.get("/webhook", verifyWhatsappWebhook);
-router.post("/webhook", receiveWhatsappWebhook);
+router.post("/webhook", (req, res, next) => {
+  if (req.body?.object === "whatsapp_business_account") {
+    return next();
+  }
+  return requireChatbotSimulator(req, res, next);
+}, receiveWhatsappWebhook);
 
 export default router;

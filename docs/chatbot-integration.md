@@ -34,6 +34,8 @@ Salin dari `backend/.env.example` (jangan commit `.env` ke GitHub):
 | `AI_SERVICE_TIMEOUT_MS` | `20000` | Batas waktu permintaan ke AI Service (ms) |
 | `CHATBOT_AUTO_REPLY_STOCK_ENABLED` | `true` | Nilai awal toggle jawaban stok otomatis (Risiko #3) |
 | `CHATBOT_ALLOW_AI_SAMPLE_FALLBACK` | `true` | Izinkan fallback katalog contoh saat PostgreSQL belum aktif di mode demo |
+| `CHATBOT_ADMIN_API_KEY` | `replace_with_a_strong_random_secret` | Secret wajib server-side untuk endpoint administrasi chatbot; gunakan nilai acak kuat dan jangan masukkan ke frontend atau log |
+| `CHATBOT_SIMULATOR_ENABLED` | `false` | Payload simulator langsung hanya aktif bila bernilai tepat `true` dan `NODE_ENV` bukan `production`; selalu ditolak di production |
 | `WHATSAPP_VERIFY_TOKEN` | *(kosong)* | Token verifikasi `GET /api/chatbot/webhook` untuk Meta WhatsApp Cloud API |
 | `WHATSAPP_APP_SECRET` | *(kosong)* | App Secret Meta untuk memvalidasi header `X-Hub-Signature-256` (HMAC SHA-256 atas raw request body) pada `POST /api/chatbot/webhook` |
 | `WHATSAPP_ACCESS_TOKEN` | *(kosong)* | Token akses Meta Cloud API (bila kosong, berjalan aman di mode simulator tanpa kirim pesan keluar) |
@@ -51,6 +53,16 @@ Seluruh endpoint memakai envelope standar backend `{ success, message, data }`:
 Memeriksa konektivitas Express ke `AI_SERVICE_URL/ai/health` dan status konfigurasi non-rahasia.
 
 ### 2) `GET /api/chatbot/settings` & `PUT /api/chatbot/settings` (Risiko #3)
+Seluruh endpoint administrasi berikut memerlukan `Authorization: Bearer <CHATBOT_ADMIN_API_KEY>`: `GET/PUT /api/chatbot/settings`, `POST /api/chatbot/respond`, `GET /api/chatbot/deliveries`, `GET /api/chatbot/deliveries/:id`, dan `POST /api/chatbot/deliveries/:id/retry`. Kredensial tidak valid mendapat `401`; konfigurasi key yang belum tersedia mendapat `503`; secret tidak dikirim ke klien atau log.
+
+Konfigurasikan secret hanya pada server dan kirim header berikut dari client administrasi tepercaya:
+```text
+CHATBOT_ADMIN_API_KEY=replace_with_a_strong_random_secret
+```
+```http
+Authorization: Bearer <CHATBOT_ADMIN_API_KEY>
+```
+
 Mengambil atau mengubah toggle `auto_reply_stock_enabled` oleh pemilik toko:
 ```json
 PUT /api/chatbot/settings
@@ -65,6 +77,7 @@ Validasi pesan melalui Express lalu meneruskan ke `POST {AI_SERVICE_URL}/ai/pred
 ```
 
 ### 4) `POST /api/chatbot/respond` (`TC-07`, `TC-08`, `TC-10`)
+Endpoint ini memerlukan Admin API Key seperti yang dijelaskan pada endpoint administrasi.
 Membaca produk aktif dari PostgreSQL secara *read-only*, menyisipkan status `auto_reply_stock_enabled`, memanggil `POST {AI_SERVICE_URL}/ai/chatbot/respond`, serta menyediakan *backend emergency fallback* jika layanan AI tidak terjangkau.
 ```json
 {
@@ -77,13 +90,14 @@ Membaca produk aktif dari PostgreSQL secara *read-only*, menyisipkan status `aut
 ```
 
 ### 5) `GET /api/chatbot/webhook` & `POST /api/chatbot/webhook` (WhatsApp Nomor Uji + Simulator — Risiko #7)
+- Jalur webhook Meta bersifat publik dan **tidak** menggunakan Admin API Key: Meta tetap dapat melakukan verifikasi `GET` dan mengirim `POST` yang ditandatangani.
 - **`GET /api/chatbot/webhook`**: Verifikasi Meta WhatsApp Cloud API (`hub.mode=subscribe`, `hub.verify_token`, `hub.challenge`) menggunakan perbandingan token tahan *timing attack* (`503` bila `WHATSAPP_VERIFY_TOKEN` belum diatur, `403` bila token tidak cocok).
 - **`POST /api/chatbot/webhook`**: Mendukung 2 format payload sekaligus:
   1. **Meta WhatsApp Cloud API** (`object: "whatsapp_business_account"`, `entry[0].changes[0].value.messages[0]`):
      - **Validasi signature `X-Hub-Signature-256` (*fail-closed*):** Menangkap *raw request body* khusus rute `/api/chatbot/webhook` lalu memvalidasi HMAC SHA-256 memakai `WHATSAPP_APP_SECRET` dan `crypto.timingSafeEqual` (`503` bila secret belum dikonfigurasi, `401` bila signature tidak ada/tidak valid/body dimodifikasi).
      - **Event non-teks:** Status event (`statuses`) dan tipe pesan non-teks (`image`, dll.) dijawab `200` `{ ignored: true }`.
      - **Outbound:** Bila `WHATSAPP_ACCESS_TOKEN` & `WHATSAPP_PHONE_NUMBER_ID` tersedia, balasan dikirim ke Meta Graph API (`Messages`); bila kosong, berjalan aman di `delivery_mode: "simulator"` dengan `sent: false`.
-  2. **Simulator langsung** (`{ "message": "stok telor ada?", "sender_id": "sim-01" }`) tetap dipisahkan sebagai jalur pengujian/demo cadangan (Risiko #7).
+  2. **Simulator langsung** (`{ "message": "stok telor ada?", "sender_id": "sim-01" }`) hanya tersedia untuk development/test saat `CHATBOT_SIMULATOR_ENABLED=true`; defaultnya nonaktif dan selalu ditolak (`403`) jika `NODE_ENV=production`. Pembatasan ini tidak memengaruhi payload Meta.
 
 Contoh request simulator (`POST /api/chatbot/webhook`):
 ```json
@@ -143,9 +157,9 @@ Endpoint inspeksi dan retry terkontrol:
 
 1. **Keterbatasan Idempotensi Provider & Timeout Ambigu:**
    - Pada kondisi timeout outbound (`EXTERNAL_TIMEOUT`), Meta WhatsApp Cloud API bisa saja sudah menerima dan mengirim pesan ke pelanggan sementara respons HTTP terputus. Karena WhatsApp Messaging API tidak selalu menyediakan *idempotency key* untuk pengiriman teks biasa, sistem menandai status sebagai `unknown` dan menolak retry otomatis agar tidak terjadi pesan ganda.
-2. **Endpoint Pengaturan & Delivery Tanpa Autentikasi (`/api/chatbot/settings`, `/api/chatbot/deliveries*`):**
-   - Rute `/api/chatbot/settings`, `/api/chatbot/deliveries*`, `/api/chatbot/respond`, serta payload simulator di `/api/chatbot/webhook` belum dilindungi autentikasi karena kasir MVP belum menerapkan sistem akun.
-   - **Rekomendasi bertahap:** Sebelum deployment publik backend Express, lindungi `/api/chatbot/settings` dan `/api/chatbot/deliveries*` memakai header admin API key (`CHATBOT_ADMIN_API_KEY` + `timingSafeStringEqual`), batasi CORS, dan nonaktifkan mode simulator di lingkungan produksi.
+2. **Endpoint Admin dan Simulator:**
+  - `/api/chatbot/settings`, `/api/chatbot/respond`, dan `/api/chatbot/deliveries*` memakai `CHATBOT_ADMIN_API_KEY` melalui header Bearer dan perbandingan tahan timing attack. CORS bukan pengganti autentikasi.
+  - Payload simulator di `/api/chatbot/webhook` nonaktif secara default dan tidak dapat diaktifkan di production. Webhook Meta tetap menggunakan token verifikasi dan signature HMAC sendiri, bukan Admin API Key.
 3. **Penyimpanan Pengaturan & Retensi Data Webhook:**
    - `auto_reply_stock_enabled` masih disimpan di memori proses Node.js (kembali ke default `.env` saat restart; rekomendasinya dipindahkan ke `dashboard_settings`).
    - Sebaliknya, tracking delivery dan deduplikasi webhook kini **persisten di PostgreSQL (`webhook_deliveries`)** sehingga bertahan setelah restart/multi-instance (dengan fallback cache memori hanya bila koneksi DB terputus saat demo lokal).
