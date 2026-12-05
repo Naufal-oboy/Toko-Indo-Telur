@@ -1,10 +1,10 @@
-#!/usr/bin/env python3
 """
 Generator data transaksi DUMMY untuk Toko Indo Telur (Capstone Asah 2026, Tim A26-CS201).
 
-Menghasilkan 4 tabel CSV yang kolomnya mengikuti database-schema.md:
-    products_transactions_dummy.csv, customers_dummy.csv,
-    transactions_dummy.csv, transaction_items_dummy.csv
+Menghasilkan 5 tabel CSV yang kolomnya mengikuti database-schema.md:
+    products_dummy.csv, customers_dummy.csv,
+    transactions_dummy.csv, transaction_items_dummy.csv,
+    stock_movements_dummy.csv
 
 SELURUH DATA INI DUMMY. Bukan data penjualan nyata Toko Indo Telur.
 - Pelanggan fiktif (nama, pemilik, telepon, alamat karangan).
@@ -21,6 +21,7 @@ Dengan SEED yang sama, hasil selalu identik.
 import csv
 import hashlib
 import json
+import math
 import random
 import re
 import sys
@@ -56,6 +57,14 @@ PAID_AT_CAP = datetime(2026, 12, 5, 8, 0)    # paid_at tidak melewati tanggal in
 POPULARITY_SIGMA = 0.8                       # sebaran popularitas (lognormal)
 STAPLE_CATEGORIES = {"Beras", "Gula", "Minyak", "Mi instan", "Telur"}
 STAPLE_BOOST = 1.5
+
+# --- Pergerakan stok (stock_movements): ASUMSI tim, bukan dari pemilik ---
+RESTOCK_INTERVAL_DAYS = 7                    # jadwal restock kira-kira mingguan
+RESTOCK_JITTER_DAYS = 1                      # geser acak +/- hari dari jadwal
+RESTOCK_HOUR = 6                             # restock pagi, sebelum transaksi pertama (07.00)
+SAFETY_FACTOR_RANGE = (1.1, 1.8)             # kelebihan stok atas kebutuhan satu interval
+INITIAL_LOTS = 2                             # stok awal minimum (dalam jumlah lot)
+LOT_SIZE = {"karung": 5, "dus": 10, "pak": 10, "ball": 5, "rak": 10}
 
 WITA = timezone(timedelta(hours=8))
 ALLOWED_CATEGORIES = {"Telur", "Beras", "Minyak", "Gula", "Tepung", "Mi instan", "Kopi", "Lainnya"}
@@ -313,17 +322,110 @@ def validate(products, customers, transactions, items):
     assert {t["fulfillment"] for t in transactions} == {"draft", "ready", "delivered"}, "status kurang bervariasi"
 
 
+def build_stock(products, transactions, items):
+    """Membuat stock_movements dari transaksi. Pembuat acak TERPISAH dari build()
+    agar empat tabel lain tetap identik. Nota draft tidak memotong stok."""
+    rng = random.Random(SEED + 1000)
+    unit = {p["id"]: p["unit"] for p in products}
+    tx = {t["id"]: t for t in transactions}
+    n_days = (END_DATE - START_DATE).days + 1
+
+    sales = {}
+    for it in items:
+        t = tx[it["transaction_id"]]
+        if t["fulfillment"] == "draft":
+            continue
+        sales.setdefault(it["product_id"], []).append((t["created_at"], t["id"], it["id"], it["qty"]))
+
+    events, seq = [], 0
+    for p in products:
+        pid = p["id"]
+        lot = LOT_SIZE[unit[pid]]
+        days, k = [0], 1
+        while True:
+            d = RESTOCK_INTERVAL_DAYS * k + rng.randint(-RESTOCK_JITTER_DAYS, RESTOCK_JITTER_DAYS)
+            if d > n_days - 1:
+                break
+            days.append(d)
+            k += 1
+        times = [(START_DATE + timedelta(days=d, hours=RESTOCK_HOUR, minutes=rng.randint(0, 59),
+                                         seconds=rng.randint(0, 59))).replace(tzinfo=WITA) for d in days]
+        ps = sorted(sales.get(pid, []))
+        stock = Decimal(0)
+        for i, t0 in enumerate(times):
+            t1 = times[i + 1] if i + 1 < len(times) else None
+            demand = sum((q for (c, _, _, q) in ps if c >= t0 and (t1 is None or c < t1)), Decimal(0))
+            factor = Decimal(str(round(rng.uniform(*SAFETY_FACTOR_RANGE), 3)))
+            need = demand * factor - stock
+            if i == 0:
+                need = max(need, Decimal(lot * INITIAL_LOTS))
+            amount = Decimal(math.ceil(need / lot) * lot) if need > 0 else Decimal(0)
+            if amount > 0:
+                seq += 1
+                note = "Stok awal (dummy)" if i == 0 else "Restock (dummy)"
+                events.append((t0, 0, seq, pid, None, amount, note))
+            stock = stock + amount - demand
+        for (c, txid, _, q) in ps:
+            seq += 1
+            events.append((c, 1, seq, pid, txid, -q, ""))
+
+    events.sort(key=lambda e: (e[0], e[1], e[2]))
+    running = {p["id"]: Decimal(0) for p in products}
+    movements = []
+    for mid, (c, kind, _, pid, txid, change, note) in enumerate(events, start=1):
+        before = running[pid]
+        after = before + change
+        assert after >= 0, "stok menjadi negatif"
+        running[pid] = after
+        movements.append({"id": mid, "product_id": pid, "transaction_id": txid,
+                          "type": "restock" if kind == 0 else "sale", "change": change,
+                          "before": before, "after": after, "notes": note, "created_at": c})
+    return movements, running
+
+
+def validate_stock(products, transactions, items, movements, final_stock):
+    tx = {t["id"]: t for t in transactions}
+    pids = {p["id"] for p in products}
+    expected, n_expected = {}, 0
+    for it in items:
+        if tx[it["transaction_id"]]["fulfillment"] != "draft":
+            expected[it["product_id"]] = expected.get(it["product_id"], Decimal(0)) + it["qty"]
+            n_expected += 1
+    got, n_sale, last_after = {}, 0, {}
+    assert [m["id"] for m in movements] == list(range(1, len(movements) + 1)), "id movement tidak berurutan"
+    for m in movements:
+        assert m["product_id"] in pids, "product_id movement tidak ada"
+        assert m["change"] != 0, "quantity_change tidak boleh 0"
+        assert m["before"] >= 0 and m["after"] >= 0, "stok negatif"
+        assert m["after"] == m["before"] + m["change"], "stock_after tidak konsisten"
+        assert m["before"] == last_after.get(m["product_id"], Decimal(0)), "rantai stok putus"
+        last_after[m["product_id"]] = m["after"]
+        if m["type"] == "sale":
+            assert m["transaction_id"] is not None and m["change"] < 0, "sale harus bertransaksi dan negatif"
+            assert tx[m["transaction_id"]]["fulfillment"] != "draft", "nota draft tidak boleh memotong stok"
+            got[m["product_id"]] = got.get(m["product_id"], Decimal(0)) - m["change"]
+            n_sale += 1
+        else:
+            assert m["transaction_id"] is None and m["change"] > 0, "restock tanpa transaksi dan positif"
+    assert n_sale == n_expected, "jumlah sale != item nota ready/delivered"
+    assert got == expected, "total sale per produk != total kuantitas item"
+    for p in products:
+        assert final_stock[p["id"]] == last_after.get(p["id"], Decimal(0)), "stok akhir produk tidak cocok"
+
+
 def main():
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent / "data"
     out.mkdir(parents=True, exist_ok=True)
     rng = random.Random(SEED)
     products, customers, transactions, items, price_at = build(rng)
     validate(products, customers, transactions, items)
+    movements, final_stock = build_stock(products, transactions, items)
+    validate_stock(products, transactions, items, movements, final_stock)
 
     created = datetime(2026, 11, 19, 8, 0, tzinfo=WITA)
-    # Produk baru wajib berstok 0 (stok hanya berubah lewat stock_movements)
+    # stock = stok akhir hasil stock_movements (stok hanya berubah lewat tabel itu)
     p_rows = [[p["id"], p["sku"], p["name"], "Data dummy", p["category"],
-               fmt2(p["price_new"]), fmt3(0), p["unit"], "true",
+               fmt2(p["price_new"]), fmt3(final_stock[p["id"]]), p["unit"], "true",
                ts(created), ts(p["change_dt"] or created)] for p in products]
     c_rows = [[c["id"], c["name"], c["owner"], c["phone"], c["address"]] for c in customers]
     t_rows = []
@@ -336,6 +438,9 @@ def main():
                        t["fulfillment"], ts(t["paid_at"]) if t["paid_at"] else ""])
     i_rows = [[i["id"], i["transaction_id"], i["product_id"], i["name"], i["unit"],
                fmt3(i["qty"]), fmt2(i["unit_price"]), fmt2(i["subtotal"])] for i in items]
+    m_rows = [[m["id"], m["product_id"], "" if m["transaction_id"] is None else m["transaction_id"],
+               m["type"], fmt3(m["change"]), fmt3(m["before"]), fmt3(m["after"]),
+               m["notes"], ts(m["created_at"])] for m in movements]
 
     files = {
         "products_dummy.csv": (["id", "sku", "name", "description", "category", "price", "stock",
@@ -347,6 +452,9 @@ def main():
                                     "fulfillment_status", "paid_at"], t_rows),
         "transaction_items_dummy.csv": (["id", "transaction_id", "product_id", "product_name_snapshot",
                                          "unit_snapshot", "quantity", "unit_price", "subtotal"], i_rows),
+        "stock_movements_dummy.csv": (["id", "product_id", "transaction_id", "movement_type",
+                                       "quantity_change", "stock_before", "stock_after", "notes",
+                                       "created_at"], m_rows),
     }
     for name, (header, rows) in files.items():
         write_csv(out / name, header, rows)
@@ -358,6 +466,8 @@ def main():
     print("  status pemenuhan:", dict(Counter(t["fulfillment"] for t in transactions)))
     print("  status bayar    :", dict(Counter(t["pay"] for t in transactions)))
     print("  item per nota   : rata-rata %.2f" % (len(items) / len(transactions)))
+    print("  pergerakan stok :", dict(Counter(m["type"] for m in movements)),
+          "| produk berstok akhir 0:", sum(1 for v in final_stock.values() if v == 0))
     print("  Semua pengecekan skema LOLOS. Seluruh data DUMMY.")
 
 
