@@ -30,7 +30,7 @@ Toko Indo Telur adalah usaha grosir sembako di Bontang. Pesanan pelanggan (umumn
 | --- | ----------------------------------------------------------------------------------------------------- | ---------------------- | ------------------------------------------ |
 | 1   | Seberapa akurat klasifikasi intent membedakan 5 jenis pesan, dan kelas mana yang paling sering salah? | Chat terabaikan        | Bagian 7 (Hasil Evaluasi Baseline)         |
 | 2   | Pola pesan apa yang paling sering salah diklasifikasikan, dan perbaikan dataset apa yang diperlukan?  | Chat terabaikan        | Bagian 7 (Analisis Kesalahan) dan bagian 9 |
-| 3   | Apakah produk yang disebut di pesan sudah tercakup di daftar produk?                                  | Chatbot cek stok/harga | Belum dikerjakan                           |
+| 3   | Apakah produk yang disebut di pesan sudah tercakup di daftar produk?                                  | Chatbot cek stok/harga | [Notebook Colab](https://colab.research.google.com/drive/1J9_QmdL4OCjBbZYe-H_RXiq-kUIGftn6)                           |
 
 **Dijawab dengan data transaksi dummy (belum dikerjakan):**
 
@@ -55,6 +55,7 @@ Karena data penjualan riil tidak tersedia, pertanyaan 4-5 dijawab dengan data tr
 | `data/stock_movements_dummy.csv`   | 577 pergerakan                                        | Pergerakan stok (restock dan penjualan), dibuat dari transaksi                                        |
 | `evaluasi_intent.py`               | Script Python standalone (tanpa dependensi eksternal) | Validasi kualitas dataset (`TC-12`) dan komparasi 2 baseline model (`TC-09`)                          |
 | `generate_transaksi_dummy.py`      | Script Python standalone (tanpa dependensi eksternal) | Pembuat lima tabel dataset transaksi dummy (termasuk pergerakan stok) beserta pengecekan aturan skema |
+| `notebooks/analisis_intent_produk.ipynb` | Notebook Google Colab | Dokumentasi pembuatan dataset intent, analisis pertanyaan bisnis 1-3, dan rekomendasi |
 
 ---
 
@@ -110,14 +111,14 @@ Pola popularitas, jumlah per nota, komposisi status, dan lintasan stok adalah ha
 
 ### 3.2 Dataset Intent (`data/dataset_intent_dummy.csv`)
 
-Dataset ini dibuat terpisah dari skrip di atas. Dokumentasi sumber dan cara pembuatannya diisi oleh pembuatnya.
+Dataset ini dibuat terpisah dari skrip di atas. Penjelasan lengkap cara pembuatannya ada di [notebook Colab](https://colab.research.google.com/drive/1J9_QmdL4OCjBbZYe-H_RXiq-kUIGftn6), bagian "Dokumentasi pembuatan data".
 
 | Aspek | Keterangan |
 | --- | --- |
 | Isi | 250 pesan dummy, 5 kelas intent (50 per kelas) |
-| Pembuat dan metode | [ISI: manual / template / dibantu AI, dan oleh siapa] |
-| Terinspirasi chat asli? | [ISI: ya/tidak. Jika ya, jelaskan bagaimana identitas dihilangkan] |
-| Penggunaan AI | [ISI: tidak dipakai, atau nama model, tanggal, dan lokasi prompt] |
+| Pembuat dan metode | Jovan Bagas Pangestu. Pesan disusun manual dengan bantuan AI, lalu diperiksa satu per satu |
+| Terinspirasi chat asli? | Tidak. Semua pesan karangan sendiri, tidak ada chat pelanggan asli yang dilihat atau dipakai |
+| Penggunaan AI | Dipakai sebagai asisten pada 25-26 November 2026. Prompt tidak disimpan di repository |
 | Penyaringan | Dicek kosong, duplikat persis, dan label sah lewat `evaluasi_intent.py` (bagian 6) |
 | Data pribadi | Tidak ada nomor telepon, identitas pelanggan, maupun riwayat chat asli |
 
@@ -332,7 +333,7 @@ Keputusan tim: [ISI: mis. memilih A karena lebih sederhana, atau menunggu hasil 
 3. **Rekomendasi Pekerjaan Selanjutnya:**
    - Membuat notebook analisis (pemuat data, assessing, cleaning, analisis pertanyaan 4-5, validasi hitung ulang, temuan bersyarat) yang dapat dijalankan ulang dengan data riil.
    - Mencocokkan format dataset transaksi dengan contoh file ekspor riwayat nota dari tim FS.
-   - Mengecek produk pada dataset intent terhadap katalog produk (pertanyaan 3).
+   - Pertanyaan 3 sudah dicek di notebook, gula merah dan tepung terigu disebut di pesan tetapi tidak ada di daftar produk, dan satuan kg, liter, serta butir belum ada. Tindak lanjutnya menambah aturan konversi satuan dan balasan "produk tidak tersedia".
    - Menambah variasi kata negatif dan teks di luar cakupan (_out-of-scope_) pada kelas `lainnya` untuk menaikkan precision kelas `cek_stok`.
    - Menambah confusion matrix dan stratified k-fold, serta menyimpan hasil split sebagai `train.csv` dan `test.csv`.
    - Menguji performa classifier lanjutan (misalnya SVM linier dengan char n-gram) sebelum handoff final ke AI Service.
