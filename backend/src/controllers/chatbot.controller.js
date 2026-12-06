@@ -14,6 +14,7 @@ import {
   parseIncomingWebhookPayload,
   recordWebhookDeliveryAttempt,
   releaseWebhookMessage,
+  recoverStaleWebhookDeliveries,
   requestChatbotRespond,
   requestPredictIntent,
   retryWebhookDeliveryById,
@@ -396,6 +397,7 @@ export async function receiveWhatsappWebhook(req, res) {
     const updatedRecord = await recordWebhookDeliveryAttempt({
       deliveryId: existingRecord.id,
       deliveryResult: delivery,
+      deliveryClaimToken: existingRecord.delivery_claim_token,
     });
 
     return res.status(200).json({
@@ -439,6 +441,7 @@ export async function receiveWhatsappWebhook(req, res) {
           deliveryId: trackedDeliveryId,
           errorCode: `ai_http_${chatbotResult.status}`,
           errorMessage: chatbotResult.errorMessage,
+          processingClaimToken: claimResult.record?.processing_claim_token,
         });
       } else if (!dbAvailable) {
         releaseWebhookMessage(parsed.provider, parsed.messageId);
@@ -457,7 +460,20 @@ export async function receiveWhatsappWebhook(req, res) {
         detectedIntent: chatbotResult.data.intent,
         aiSource: chatbotResult.data.source,
         replyText: chatbotResult.data.reply,
+        processingClaimToken: claimResult.record?.processing_claim_token,
       });
+      if (!deliveryRecord) {
+        return res.status(200).json({
+          success: true,
+          message: "Pesan webhook telah diklaim ulang oleh worker lain.",
+          data: {
+            provider: parsed.provider,
+            message_id: parsed.messageId,
+            ignored: true,
+            reason: "processing_lease_lost",
+          },
+        });
+      }
     }
 
     const outboundConfigured = isProviderOutboundConfigured(parsed.provider);
@@ -471,6 +487,7 @@ export async function receiveWhatsappWebhook(req, res) {
       deliveryRecord = await recordWebhookDeliveryAttempt({
         deliveryId: trackedDeliveryId,
         deliveryResult: delivery,
+        deliveryClaimToken: deliveryRecord.delivery_claim_token,
       });
     }
 
@@ -499,6 +516,7 @@ export async function receiveWhatsappWebhook(req, res) {
         deliveryId: trackedDeliveryId,
         errorCode: err.code || "webhook_processing_error",
         errorMessage: err.message,
+        processingClaimToken: claimResult.record?.processing_claim_token,
       }).catch(() => {});
     } else if (!dbAvailable) {
       releaseWebhookMessage(parsed.provider, parsed.messageId);
@@ -620,5 +638,33 @@ export async function retryChatbotDelivery(req, res) {
       delivery: result.delivery,
       delivery_record: result.record,
     },
+  });
+}
+
+export async function recoverStaleChatbotDeliveries(req, res) {
+  const body = req.body ?? {};
+  if (typeof body !== "object" || Array.isArray(body)) {
+    return res.status(400).json({
+      success: false,
+      message: "Body request harus berupa objek JSON.",
+    });
+  }
+
+  const rawLimit = body.limit;
+  if (
+    rawLimit !== undefined
+    && (!Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > 200)
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: "limit harus berupa bilangan bulat antara 1 dan 200.",
+    });
+  }
+
+  const summary = await recoverStaleWebhookDeliveries({ limit: rawLimit ?? 50 });
+  return res.status(200).json({
+    success: true,
+    message: "Pemeriksaan recovery delivery webhook selesai.",
+    data: summary,
   });
 }

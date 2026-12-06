@@ -5,6 +5,7 @@ import {
   getChatbotHealth,
   getChatbotSettings,
   predictChatbotIntent,
+  recoverStaleChatbotDeliveries,
   receiveWhatsappWebhook,
   respondChatbot,
   retryChatbotDelivery,
@@ -24,6 +25,7 @@ router.put("/settings", requireChatbotAdminApiKey, updateChatbotSettings);
 router.post("/predict-intent", predictChatbotIntent);
 router.post("/respond", requireChatbotAdminApiKey, respondChatbot);
 router.get("/deliveries", requireChatbotAdminApiKey, getChatbotDeliveries);
+router.post("/deliveries/recover-stale", requireChatbotAdminApiKey, recoverStaleChatbotDeliveries);
 router.get("/deliveries/:id", requireChatbotAdminApiKey, getChatbotDeliveryDetail);
 router.post("/deliveries/:id/retry", requireChatbotAdminApiKey, retryChatbotDelivery);
 router.get("/webhook", verifyWhatsappWebhook);

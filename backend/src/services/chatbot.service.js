@@ -4,6 +4,8 @@ import { pool } from "../config/database.js";
 const DEFAULT_AI_SERVICE_URL = "https://winsencoded-toko-indo-telur-ai.hf.space";
 const DEFAULT_AI_TIMEOUT_MS = 20000;
 const DEFAULT_OUTBOUND_TIMEOUT_MS = 10000;
+const MIN_LEASE_GRACE_MS = 30000;
+const MIN_LEASE_DURATION_MS = 60000;
 const DEFAULT_GRAPH_API_VERSION = "v21.0";
 const DEFAULT_META_GRAPH_BASE_URL = "https://graph.facebook.com";
 const WEBHOOK_DEDUP_TTL_MS = 15 * 60 * 1000;
@@ -100,6 +102,16 @@ export function getWhatsappConfig() {
     outboundConfigured: Boolean(accessToken && phoneNumberId),
     outboundTimeoutMs,
   };
+}
+
+function getProcessingLeaseDurationMs() {
+  const { timeoutMs } = getAiServiceConfig();
+  return Math.max(MIN_LEASE_DURATION_MS, timeoutMs + MIN_LEASE_GRACE_MS);
+}
+
+function getDeliveryLeaseDurationMs() {
+  const { outboundTimeoutMs } = getWhatsappConfig();
+  return Math.max(MIN_LEASE_DURATION_MS, outboundTimeoutMs + MIN_LEASE_GRACE_MS);
 }
 
 export function setTestProviderEndpoints({ metaGraphBaseUrl = null } = {}) {
@@ -692,6 +704,10 @@ export function sanitizeWebhookDeliveryRecord(row) {
     last_error_code: row.last_error_code,
     last_error_message: row.last_error_message,
     last_attempt_at: row.last_attempt_at,
+    processing_started_at: row.processing_started_at,
+    processing_lease_expires_at: row.processing_lease_expires_at,
+    delivery_started_at: row.delivery_started_at,
+    delivery_lease_expires_at: row.delivery_lease_expires_at,
     sent_at: row.sent_at,
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -752,6 +768,9 @@ export async function beginOrInspectWebhookDelivery({
   const recipientRef = outboundConfigured && typeof senderId === "string" && senderId.trim()
     ? senderId.trim()
     : null;
+  const processingLeaseMs = getProcessingLeaseDurationMs();
+  const deliveryLeaseMs = getDeliveryLeaseDurationMs();
+  const processingClaimToken = crypto.randomUUID();
 
   const client = await dbPool.connect();
   try {
@@ -760,11 +779,12 @@ export async function beginOrInspectWebhookDelivery({
     const inserted = await client.query(
       `INSERT INTO webhook_deliveries (
         provider, external_message_id, channel, recipient_hash, recipient_ref,
-        processing_status, delivery_status
-      ) VALUES ($1, $2, $3, $4, $5, 'processing', 'processing')
+        processing_status, delivery_status, processing_started_at, processing_lease_expires_at,
+        processing_claim_token
+      ) VALUES ($1, $2, $3, $4, $5, 'processing', 'processing', NOW(), NOW() + ($6 * INTERVAL '1 millisecond'), $7)
       ON CONFLICT (provider, external_message_id) DO NOTHING
       RETURNING *`,
-      [provider, normalizedId, channel, recipientHash, recipientRef],
+      [provider, normalizedId, channel, recipientHash, recipientRef, processingLeaseMs, processingClaimToken],
     );
 
     if (inserted.rowCount > 0) {
@@ -782,6 +802,26 @@ export async function beginOrInspectWebhookDelivery({
     const existing = existingRes.rows[0];
 
     if (existing.processing_status === "processing") {
+      const reclaimed = await client.query(
+        `UPDATE webhook_deliveries
+         SET processing_started_at = NOW(),
+             processing_lease_expires_at = NOW() + ($3 * INTERVAL '1 millisecond'),
+           processing_claim_token = $4,
+             delivery_status = 'processing',
+             recipient_ref = COALESCE($2, recipient_ref),
+             failure_kind = NULL,
+             last_error_code = NULL,
+             last_error_message = NULL
+         WHERE id = $1
+           AND reply_text IS NULL
+           AND (processing_lease_expires_at IS NULL OR processing_lease_expires_at <= NOW())
+         RETURNING *`,
+        [existing.id, recipientRef, processingLeaseMs, processingClaimToken],
+      );
+      if (reclaimed.rowCount > 0) {
+        await client.query("COMMIT");
+        return { action: "process_ai", untracked: false, record: reclaimed.rows[0] };
+      }
       await client.query("COMMIT");
       return {
         action: "ignore",
@@ -797,11 +837,18 @@ export async function beginOrInspectWebhookDelivery({
          SET processing_status = 'processing',
              delivery_status = 'processing',
              recipient_ref = COALESCE($2, recipient_ref),
+           processing_started_at = NOW(),
+           processing_lease_expires_at = NOW() + ($3 * INTERVAL '1 millisecond'),
+           processing_claim_token = $4,
+           delivery_started_at = NULL,
+           delivery_lease_expires_at = NULL,
+           delivery_claim_token = NULL,
+           failure_kind = NULL,
              last_error_code = NULL,
              last_error_message = NULL
          WHERE id = $1
          RETURNING *`,
-        [existing.id, recipientRef],
+        [existing.id, recipientRef, processingLeaseMs, processingClaimToken],
       );
       await client.query("COMMIT");
       return { action: "process_ai", untracked: false, record: reclaimed.rows[0] };
@@ -819,7 +866,30 @@ export async function beginOrInspectWebhookDelivery({
     }
 
     if (existing.delivery_status === "processing") {
+      const markedUnknown = await client.query(
+        `UPDATE webhook_deliveries
+         SET delivery_status = 'unknown',
+             failure_kind = 'ambiguous_timeout',
+             last_error_code = 'DELIVERY_LEASE_EXPIRED',
+             last_error_message = 'Lease pengiriman kedaluwarsa; penerimaan Meta tidak dapat dipastikan.',
+             delivery_started_at = NULL,
+             delivery_lease_expires_at = NULL
+         WHERE id = $1
+           AND processing_status = 'ready'
+           AND reply_text IS NOT NULL
+           AND (delivery_lease_expires_at IS NULL OR delivery_lease_expires_at <= NOW())
+         RETURNING *`,
+        [existing.id],
+      );
       await client.query("COMMIT");
+      if (markedUnknown.rowCount > 0) {
+        return {
+          action: "ignore",
+          reason: "delivery_status_unknown",
+          record: markedUnknown.rows[0],
+          delivery: buildDuplicateDeliveryView(markedUnknown.rows[0]),
+        };
+      }
       return {
         action: "ignore",
         reason: "already_processing",
@@ -862,10 +932,13 @@ export async function beginOrInspectWebhookDelivery({
     const claimedForRetry = await client.query(
       `UPDATE webhook_deliveries
        SET delivery_status = 'processing',
-           recipient_ref = COALESCE($2, recipient_ref)
+           recipient_ref = COALESCE($2, recipient_ref),
+           delivery_started_at = NOW(),
+           delivery_lease_expires_at = NOW() + ($3 * INTERVAL '1 millisecond'),
+           delivery_claim_token = $4
        WHERE id = $1
        RETURNING *`,
-      [existing.id, recipientRef],
+      [existing.id, recipientRef, deliveryLeaseMs, crypto.randomUUID()],
     );
     await client.query("COMMIT");
     return {
@@ -887,12 +960,14 @@ export async function saveWebhookAiResult({
   detectedIntent,
   aiSource,
   replyText,
+  processingClaimToken,
   dbPool = pool,
 }) {
   if (!deliveryId) return null;
   const outboundConfigured = isProviderOutboundConfigured(provider);
   const nextDeliveryStatus = outboundConfigured ? "processing" : "pending";
   const reasonCode = outboundConfigured ? null : "whatsapp_credentials_not_configured";
+  const deliveryLeaseMs = getDeliveryLeaseDurationMs();
 
   const { rows } = await dbPool.query(
     `UPDATE webhook_deliveries
@@ -900,11 +975,32 @@ export async function saveWebhookAiResult({
          detected_intent = $2,
          ai_source = $3,
          reply_text = $4,
-         delivery_status = $5,
-         last_error_code = $6
+         delivery_status = $5::varchar,
+         last_error_code = $6,
+         processing_started_at = NULL,
+         processing_lease_expires_at = NULL,
+         processing_claim_token = NULL,
+         delivery_started_at = CASE WHEN $5::text = 'processing' THEN NOW() ELSE NULL END,
+         delivery_lease_expires_at = CASE
+           WHEN $5::text = 'processing' THEN NOW() + ($7 * INTERVAL '1 millisecond')
+           ELSE NULL
+         END,
+         delivery_claim_token = CASE WHEN $5::text = 'processing' THEN $8::uuid ELSE NULL END
      WHERE id = $1
+       AND processing_status = 'processing'
+       AND processing_claim_token = $9
      RETURNING *`,
-    [deliveryId, detectedIntent, aiSource, replyText, nextDeliveryStatus, reasonCode],
+    [
+      deliveryId,
+      detectedIntent,
+      aiSource,
+      replyText,
+      nextDeliveryStatus,
+      reasonCode,
+      deliveryLeaseMs,
+      crypto.randomUUID(),
+      processingClaimToken,
+    ],
   );
   return rows[0] || null;
 }
@@ -913,6 +1009,7 @@ export async function markWebhookProcessingFailed({
   deliveryId,
   errorCode,
   errorMessage,
+  processingClaimToken,
   dbPool = pool,
 }) {
   if (!deliveryId) return null;
@@ -922,10 +1019,23 @@ export async function markWebhookProcessingFailed({
          delivery_status = 'failed',
          failure_kind = 'definitive',
          last_error_code = $2,
-         last_error_message = $3
+         last_error_message = $3,
+         processing_started_at = NULL,
+         processing_lease_expires_at = NULL,
+         processing_claim_token = NULL,
+         delivery_started_at = NULL,
+         delivery_lease_expires_at = NULL,
+         delivery_claim_token = NULL
      WHERE id = $1
+       AND processing_status = 'processing'
+       AND processing_claim_token = $4
      RETURNING *`,
-    [deliveryId, errorCode || "processing_failed", sanitizeProviderErrorMessage(errorMessage)],
+    [
+      deliveryId,
+      errorCode || "processing_failed",
+      sanitizeProviderErrorMessage(errorMessage),
+      processingClaimToken,
+    ],
   );
   return rows[0] || null;
 }
@@ -933,6 +1043,7 @@ export async function markWebhookProcessingFailed({
 export async function recordWebhookDeliveryAttempt({
   deliveryId,
   deliveryResult,
+  deliveryClaimToken,
   dbPool = pool,
 }) {
   if (!deliveryId) return null;
@@ -948,13 +1059,19 @@ export async function recordWebhookDeliveryAttempt({
            last_error_message = NULL,
            last_attempt_at = NOW(),
            sent_at = NOW(),
-           recipient_ref = NULL
+           recipient_ref = NULL,
+           delivery_started_at = NULL,
+           delivery_lease_expires_at = NULL,
+           delivery_claim_token = NULL
        WHERE id = $1
+         AND delivery_status = 'processing'
+         AND delivery_claim_token = $4
        RETURNING *`,
       [
         deliveryId,
         deliveryResult.outbound_message_id || null,
         deliveryResult.http_status ?? null,
+        deliveryClaimToken,
       ],
     );
     return rows[0] || null;
@@ -968,8 +1085,13 @@ export async function recordWebhookDeliveryAttempt({
          last_http_status = $4,
          last_error_code = $5,
          last_error_message = $6,
-         last_attempt_at = NOW()
+         last_attempt_at = NOW(),
+         delivery_started_at = NULL,
+         delivery_lease_expires_at = NULL,
+         delivery_claim_token = NULL
      WHERE id = $1
+       AND delivery_status = 'processing'
+       AND delivery_claim_token = $7
      RETURNING *`,
     [
       deliveryId,
@@ -978,6 +1100,7 @@ export async function recordWebhookDeliveryAttempt({
       deliveryResult.http_status ?? null,
       deliveryResult.reason || null,
       sanitizeProviderErrorMessage(deliveryResult.error_message),
+      deliveryClaimToken,
     ],
   );
   return rows[0] || null;
@@ -1023,6 +1146,8 @@ export async function retryWebhookDeliveryById({
 }) {
   const client = await dbPool.connect();
   let claimedRow;
+  const deliveryLeaseMs = getDeliveryLeaseDurationMs();
+  const deliveryClaimToken = crypto.randomUUID();
 
   try {
     await client.query("BEGIN");
@@ -1090,10 +1215,13 @@ export async function retryWebhookDeliveryById({
 
     const updated = await client.query(
       `UPDATE webhook_deliveries
-       SET delivery_status = 'processing'
+         SET delivery_status = 'processing',
+           delivery_started_at = NOW(),
+           delivery_lease_expires_at = NOW() + ($2 * INTERVAL '1 millisecond'),
+           delivery_claim_token = $3
        WHERE id = $1
        RETURNING *`,
-      [row.id],
+        [row.id, deliveryLeaseMs, deliveryClaimToken],
     );
     claimedRow = updated.rows[0];
     await client.query("COMMIT");
@@ -1113,6 +1241,7 @@ export async function retryWebhookDeliveryById({
   const persisted = await recordWebhookDeliveryAttempt({
     deliveryId: claimedRow.id,
     deliveryResult,
+    deliveryClaimToken: claimedRow.delivery_claim_token,
     dbPool,
   });
 
@@ -1121,6 +1250,88 @@ export async function retryWebhookDeliveryById({
     delivery: deliveryResult,
     record: sanitizeWebhookDeliveryRecord(persisted),
   };
+}
+
+export async function recoverStaleWebhookDeliveries({
+  limit = 50,
+  dbPool = pool,
+} = {}) {
+  const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
+  const client = await dbPool.connect();
+  const summary = {
+    inspected: 0,
+    released_processing: 0,
+    marked_unknown: 0,
+    ignored: 0,
+  };
+
+  try {
+    await client.query("BEGIN");
+    const { rows } = await client.query(
+      `SELECT *
+       FROM webhook_deliveries
+       WHERE (
+         processing_status = 'processing'
+         AND reply_text IS NULL
+         AND (processing_lease_expires_at IS NULL OR processing_lease_expires_at <= NOW())
+       ) OR (
+         processing_status = 'ready'
+         AND delivery_status = 'processing'
+         AND reply_text IS NOT NULL
+         AND (delivery_lease_expires_at IS NULL OR delivery_lease_expires_at <= NOW())
+       )
+       ORDER BY id ASC
+       LIMIT $1
+       FOR UPDATE SKIP LOCKED`,
+      [safeLimit],
+    );
+
+    summary.inspected = rows.length;
+    for (const row of rows) {
+      if (row.processing_status === "processing" && !row.reply_text) {
+        await client.query(
+          `UPDATE webhook_deliveries
+           SET processing_status = 'failed',
+               delivery_status = 'failed',
+               failure_kind = 'temporary',
+               last_error_code = 'PROCESSING_LEASE_EXPIRED',
+               last_error_message = 'Lease pemrosesan AI kedaluwarsa sebelum balasan tersimpan.',
+               processing_started_at = NULL,
+               processing_lease_expires_at = NULL,
+               processing_claim_token = NULL,
+               delivery_started_at = NULL,
+               delivery_lease_expires_at = NULL,
+               delivery_claim_token = NULL
+           WHERE id = $1`,
+          [row.id],
+        );
+        summary.released_processing += 1;
+      } else if (row.processing_status === "ready" && row.delivery_status === "processing") {
+        await client.query(
+          `UPDATE webhook_deliveries
+           SET delivery_status = 'unknown',
+               failure_kind = 'ambiguous_timeout',
+               last_error_code = 'DELIVERY_LEASE_EXPIRED',
+               last_error_message = 'Lease pengiriman kedaluwarsa; penerimaan Meta tidak dapat dipastikan.',
+               delivery_started_at = NULL,
+               delivery_lease_expires_at = NULL,
+               delivery_claim_token = NULL
+           WHERE id = $1`,
+          [row.id],
+        );
+        summary.marked_unknown += 1;
+      } else {
+        summary.ignored += 1;
+      }
+    }
+    await client.query("COMMIT");
+    return summary;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 export async function purgeExpiredWebhookDeliveries({

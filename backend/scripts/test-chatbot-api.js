@@ -378,6 +378,9 @@ process.env.NODE_ENV = "test";
 
 ({ pool } = await import("../src/config/database.js"));
 const {
+  beginOrInspectWebhookDelivery,
+  getWebhookDeliveryById,
+  recoverStaleWebhookDeliveries,
   resetChatbotSettingsState,
   resetProcessedWebhookMessages,
   setTestProviderEndpoints,
@@ -396,6 +399,8 @@ if (schemaCreated) {
     "003_payment_workflow.sql",
     "004_fix_payment_state_constraint.sql",
     "005_webhook_deliveries.sql",
+    "006_product_units.sql",
+    "007_webhook_processing_recovery.sql",
   ]) {
     await pool.query(
       await readFile(new URL("../src/database/migrations/" + filename, import.meta.url), "utf8"),
@@ -488,6 +493,7 @@ try {
     ["GET", "/api/chatbot/deliveries"],
     ["GET", "/api/chatbot/deliveries/1"],
     ["POST", "/api/chatbot/deliveries/1/retry", {}],
+    ["POST", "/api/chatbot/deliveries/recover-stale", {}],
   ];
   for (const [method, path, body] of unauthenticatedAdminRoutes) {
     const response = await request(method, path, body);
@@ -1135,6 +1141,143 @@ try {
           "SELECT COUNT(*)::int AS count FROM webhook_deliveries WHERE external_message_id = 'wamid.dlv.500'",
         );
         assert.equal(dupCount.count, 1);
+      }
+
+      // 9.7 Lease recovery: only PostgreSQL is authoritative for stale checks and claims.
+      if (schemaCreated) {
+        const activeLease = await beginOrInspectWebhookDelivery({
+          provider: "meta_whatsapp",
+          externalMessageId: "wamid.lease.active",
+          channel: "whatsapp_test",
+          senderId: "6281111111111",
+          dbPool: pool,
+        });
+        assert.equal(activeLease.action, "process_ai");
+        assert.ok(activeLease.record.processing_lease_expires_at);
+
+        const activeDuplicate = await beginOrInspectWebhookDelivery({
+          provider: "meta_whatsapp",
+          externalMessageId: "wamid.lease.active",
+          channel: "whatsapp_test",
+          senderId: "6281111111111",
+          dbPool: pool,
+        });
+        assert.equal(activeDuplicate.action, "ignore");
+        assert.equal(activeDuplicate.reason, "already_processing");
+
+        const staleAi = await pool.query(
+          `INSERT INTO webhook_deliveries (
+             provider, external_message_id, channel, recipient_hash, recipient_ref,
+             processing_status, delivery_status, processing_started_at, processing_lease_expires_at
+           ) VALUES (
+             'meta_whatsapp', 'wamid.lease.ai-stale', 'whatsapp_test', 'hash-ai-stale', '6281111111111',
+             'processing', 'processing', NOW() - INTERVAL '2 minutes', NOW() - INTERVAL '1 minute'
+           ) RETURNING id`,
+        );
+        const staleAiId = staleAi.rows[0].id;
+
+        const recoveredAi = await adminRequest("POST", "/api/chatbot/deliveries/recover-stale", {
+          limit: 10,
+        });
+        assert.equal(recoveredAi.status, 200);
+        assert.ok(recoveredAi.body.data.released_processing >= 1);
+        assert.equal(recoveredAi.body.data.marked_unknown, 0);
+        const releasedAi = await getWebhookDeliveryById(staleAiId, pool);
+        assert.equal(releasedAi.processing_status, "failed");
+        assert.equal(releasedAi.delivery_status, "failed");
+
+        const aiCallsBeforeRedelivery = mockAiRespondCalls;
+        const staleAiRedelivery = buildSignedMeta("wamid.lease.ai-stale", "halo");
+        const staleAiRedeliveryResult = await request("POST", "/api/chatbot/webhook", undefined, {
+          rawText: staleAiRedelivery.raw,
+          headers: staleAiRedelivery.headers,
+        });
+        assert.equal(staleAiRedeliveryResult.status, 200);
+        assert.equal(mockAiRespondCalls, aiCallsBeforeRedelivery + 1);
+        const reclaimedAi = await getWebhookDeliveryById(staleAiId, pool);
+        assert.equal(reclaimedAi.processing_status, "ready");
+
+        const staleForConcurrentClaim = await pool.query(
+          `INSERT INTO webhook_deliveries (
+             provider, external_message_id, channel, recipient_hash, recipient_ref,
+             processing_status, delivery_status, processing_started_at, processing_lease_expires_at
+           ) VALUES (
+             'meta_whatsapp', 'wamid.lease.concurrent', 'whatsapp_test', 'hash-concurrent', '6281111111111',
+             'processing', 'processing', NOW() - INTERVAL '2 minutes', NOW() - INTERVAL '1 minute'
+           ) RETURNING id`,
+        );
+        const [firstClaim, secondClaim] = await Promise.all([
+          beginOrInspectWebhookDelivery({
+            provider: "meta_whatsapp",
+            externalMessageId: "wamid.lease.concurrent",
+            channel: "whatsapp_test",
+            senderId: "6281111111111",
+            dbPool: pool,
+          }),
+          beginOrInspectWebhookDelivery({
+            provider: "meta_whatsapp",
+            externalMessageId: "wamid.lease.concurrent",
+            channel: "whatsapp_test",
+            senderId: "6281111111111",
+            dbPool: pool,
+          }),
+        ]);
+        assert.equal(
+          [firstClaim, secondClaim].filter((result) => result.action === "process_ai").length,
+          1,
+        );
+        assert.equal(
+          [firstClaim, secondClaim].filter((result) => result.action === "ignore").length,
+          1,
+        );
+        const concurrentRow = await getWebhookDeliveryById(staleForConcurrentClaim.rows[0].id, pool);
+        assert.equal(concurrentRow.processing_status, "processing");
+
+        const staleOutbound = await pool.query(
+          `INSERT INTO webhook_deliveries (
+             provider, external_message_id, channel, recipient_hash, recipient_ref,
+             detected_intent, ai_source, reply_text, processing_status, delivery_status,
+             delivery_started_at, delivery_lease_expires_at
+           ) VALUES (
+             'meta_whatsapp', 'wamid.lease.delivery-stale', 'whatsapp_test', 'hash-delivery-stale', '6281111111111',
+             'sapaan', 'mock', 'Balasan tersimpan', 'ready', 'processing',
+             NOW() - INTERVAL '2 minutes', NOW() - INTERVAL '1 minute'
+           ) RETURNING id`,
+        );
+        const outboundCallsBeforeRecovery = mockMetaSendCalls;
+        const recoveredOutbound = await adminRequest("POST", "/api/chatbot/deliveries/recover-stale", {
+          limit: 10,
+        });
+        assert.equal(recoveredOutbound.status, 200);
+        assert.ok(recoveredOutbound.body.data.marked_unknown >= 1);
+        assert.equal(mockMetaSendCalls, outboundCallsBeforeRecovery);
+        const unknownOutbound = await getWebhookDeliveryById(staleOutbound.rows[0].id, pool);
+        assert.equal(unknownOutbound.delivery_status, "unknown");
+        assert.equal(unknownOutbound.failure_kind, "ambiguous_timeout");
+        const { rows: [unknownOutboundStored] } = await pool.query(
+          "SELECT recipient_ref FROM webhook_deliveries WHERE id = $1",
+          [staleOutbound.rows[0].id],
+        );
+        assert.equal(unknownOutboundStored.recipient_ref, "6281111111111");
+
+        const unknownRetryWithoutConfirmation = await adminRequest(
+          "POST",
+          `/api/chatbot/deliveries/${staleOutbound.rows[0].id}/retry`,
+          {},
+        );
+        assert.equal(unknownRetryWithoutConfirmation.status, 409);
+
+        const unknownRetryWithConfirmation = await adminRequest(
+          "POST",
+          `/api/chatbot/deliveries/${staleOutbound.rows[0].id}/retry`,
+          { confirm_unknown_retry: true },
+        );
+        assert.equal(unknownRetryWithConfirmation.status, 200);
+        assert.equal(unknownRetryWithConfirmation.body.data.delivery.sent, true);
+
+        const repeatedRecovery = await recoverStaleWebhookDeliveries({ limit: 10, dbPool: pool });
+        assert.equal(repeatedRecovery.marked_unknown, 0);
+        console.log("OK: PostgreSQL lease recovery (active lease, stale AI, concurrent claim, ambiguous outbound)");
       }
 
       console.log("OK: Delivery reliability (200/400/401/429/500/timeout/unreachable), retry, unknown guard & persistence");

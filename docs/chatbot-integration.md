@@ -53,7 +53,7 @@ Seluruh endpoint memakai envelope standar backend `{ success, message, data }`:
 Memeriksa konektivitas Express ke `AI_SERVICE_URL/ai/health` dan status konfigurasi non-rahasia.
 
 ### 2) `GET /api/chatbot/settings` & `PUT /api/chatbot/settings` (Risiko #3)
-Seluruh endpoint administrasi berikut memerlukan `Authorization: Bearer <CHATBOT_ADMIN_API_KEY>`: `GET/PUT /api/chatbot/settings`, `POST /api/chatbot/respond`, `GET /api/chatbot/deliveries`, `GET /api/chatbot/deliveries/:id`, dan `POST /api/chatbot/deliveries/:id/retry`. Kredensial tidak valid mendapat `401`; konfigurasi key yang belum tersedia mendapat `503`; secret tidak dikirim ke klien atau log.
+Seluruh endpoint administrasi berikut memerlukan `Authorization: Bearer <CHATBOT_ADMIN_API_KEY>`: `GET/PUT /api/chatbot/settings`, `POST /api/chatbot/respond`, `GET /api/chatbot/deliveries`, `GET /api/chatbot/deliveries/:id`, `POST /api/chatbot/deliveries/recover-stale`, dan `POST /api/chatbot/deliveries/:id/retry`. Kredensial tidak valid mendapat `401`; konfigurasi key yang belum tersedia mendapat `503`; secret tidak dikirim ke klien atau log.
 
 Konfigurasikan secret hanya pada server dan kirim header berikut dari client administrasi tepercaya:
 ```text
@@ -140,7 +140,7 @@ Backend mencatat setiap pesan webhook ber-ID (`wamid.*` / `MessageSid`) ke tabel
 
 | `delivery_status` | `failure_kind` | Penyebab & Perilaku Sistem |
 | --- | --- | --- |
-| `processing` | — | Sedang diproses AI / dikirim ke provider; request duplikat serentak diabaikan (`already_processing`). |
+| `processing` | — | Sedang diproses AI atau dikirim ke provider. Lease memakai waktu PostgreSQL dan berlangsung minimal 60 detik, atau timeout terkait ditambah grace period 30 detik (yang lebih besar). Duplicate dengan lease aktif diabaikan (`already_processing`). |
 | `pending` | `temporary` atau `null` | Menunggu dikirim (mode simulator, HTTP `408`/`429`/`5xx`, atau `EXTERNAL_UNREACHABLE`). Saat webhook masuk ulang atau retry terkontrol dipanggil, **balasan AI tersimpan dipakai ulang tanpa memanggil AI Service lagi**. |
 | `sent` | `null` | Provider menerima pesan (`HTTP 2xx`, `outbound_message_id` dicatat, `recipient_ref` dibersihkan menjadi `NULL`). Retry webhook maupun `/retry` tidak mengirim ulang (`already_sent`). |
 | `failed` | `definitive` | Kegagalan definitif (`HTTP 400`, `401`, `403`, `404`, `422`). Tidak di-retry otomatis oleh webhook; hanya bisa dicoba ulang manual setelah memperbaiki konfigurasi (`force_retry: true`). |
@@ -150,6 +150,9 @@ Endpoint inspeksi dan retry terkontrol:
 - **`GET /api/chatbot/deliveries?status=pending&limit=50`**: Melihat daftar delivery tanpa memaparkan nomor tujuan mentah (`recipient_ref` disembunyikan, hanya `recipient_hash`).
 - **`GET /api/chatbot/deliveries/:id`**: Melihat detail status delivery.
 - **`POST /api/chatbot/deliveries/:id/retry`**: Mengirim ulang balasan tersimpan tanpa memanggil AI Service. Body opsional: `{ "confirm_unknown_retry": false, "force_retry": false }`. Menolak `409` bila status `sent`, `processing`, `unknown` (tanpa konfirmasi), atau `failed` (tanpa `force_retry`).
+- **`POST /api/chatbot/deliveries/recover-stale`**: Operasi admin berbatas batch; body opsional `{ "limit": 50 }` dengan rentang 1–200. Stale AI tanpa `reply_text` diubah menjadi state retryable untuk **menunggu redelivery Meta**; sistem tidak menyimpan teks pelanggan sehingga tidak memanggil AI dari scheduler. Stale outbound yang sudah memiliki `reply_text` menjadi `unknown`, mempertahankan `recipient_ref`, dan **tidak** mengirim request Meta otomatis. Respons hanya mengembalikan jumlah `inspected`, `released_processing`, `marked_unknown`, dan `ignored`.
+
+Lease memakai `NOW()` PostgreSQL dan token klaim internal. Token mencegah worker yang lease-nya sudah hilang menimpa hasil AI atau hasil dispatch worker yang lebih baru. Endpoint recovery memakai transaksi dan `FOR UPDATE SKIP LOCKED`, sehingga eksekusi bersamaan tidak memproses row yang sama dua kali.
 
 ---
 
@@ -157,6 +160,7 @@ Endpoint inspeksi dan retry terkontrol:
 
 1. **Keterbatasan Idempotensi Provider & Timeout Ambigu:**
    - Pada kondisi timeout outbound (`EXTERNAL_TIMEOUT`), Meta WhatsApp Cloud API bisa saja sudah menerima dan mengirim pesan ke pelanggan sementara respons HTTP terputus. Karena WhatsApp Messaging API tidak selalu menyediakan *idempotency key* untuk pengiriman teks biasa, sistem menandai status sebagai `unknown` dan menolak retry otomatis agar tidak terjadi pesan ganda.
+  - Lease kedaluwarsa pada pengiriman juga bukan bukti Meta belum menerima pesan. Recovery hanya menandainya `unknown`; operator harus melakukan rekonsiliasi sebelum memakai `confirm_unknown_retry: true`. Sistem tidak menjanjikan pengiriman exactly-once.
 2. **Endpoint Admin dan Simulator:**
   - `/api/chatbot/settings`, `/api/chatbot/respond`, dan `/api/chatbot/deliveries*` memakai `CHATBOT_ADMIN_API_KEY` melalui header Bearer dan perbandingan tahan timing attack. CORS bukan pengganti autentikasi.
   - Payload simulator di `/api/chatbot/webhook` nonaktif secara default dan tidak dapat diaktifkan di production. Webhook Meta tetap menggunakan token verifikasi dan signature HMAC sendiri, bukan Admin API Key.
@@ -178,3 +182,5 @@ npm run test:chatbot
 # Uji end-to-end langsung terhadap Hugging Face Space publik
 node scripts/test-chatbot-api.js --live
 ```
+
+Tes mock mencakup lease aktif, AI stale yang diproses ulang setelah redelivery signed, klaim AI paralel satu pemenang, stale outbound menjadi `unknown` tanpa dispatch, retensi `recipient_ref`, retry `unknown` dengan konfirmasi, serta perlindungan `sent`. Tes tersebut tidak membuktikan pengiriman WhatsApp live.

@@ -1,6 +1,6 @@
 # Database Schema — Toko Indo Telur
 
-Dokumentasi skema database PostgreSQL untuk sistem kasir dan inventori Toko Indo Telur, dari migration `001_initial_schema.sql` hingga `006_product_units.sql`.
+Dokumentasi skema database PostgreSQL untuk sistem kasir dan inventori Toko Indo Telur, dari migration `001_initial_schema.sql` hingga `007_webhook_processing_recovery.sql`.
 
 ## ERD (Entity Relationship Diagram)
 
@@ -181,7 +181,11 @@ Menyimpan pelacakan outbox dan idempotensi pengiriman balasan webhook WhatsApp a
 - `attempt_count INTEGER NOT NULL DEFAULT 0`: Jumlah percobaan pengiriman keluar.
 - `last_http_status INTEGER`, `last_error_code VARCHAR(64)`, `last_error_message TEXT`: Informasi ringkas hasil/error tanpa menyimpan token atau raw payload webhook.
 - `last_attempt_at TIMESTAMPTZ`, `sent_at TIMESTAMPTZ`, `created_at TIMESTAMPTZ`, `updated_at TIMESTAMPTZ` (diperbarui via `trg_webhook_deliveries_set_updated_at`).
+- `processing_started_at TIMESTAMPTZ`, `processing_lease_expires_at TIMESTAMPTZ`, `processing_claim_token UUID`: Lease dan fencing token internal tahap AI. Lease aktif mencegah pemanggilan AI paralel; lease stale tanpa `reply_text` dilepas untuk redelivery Meta berikutnya.
+- `delivery_started_at TIMESTAMPTZ`, `delivery_lease_expires_at TIMESTAMPTZ`, `delivery_claim_token UUID`: Lease dan fencing token internal tahap outbound. Lease stale dengan `reply_text` menjadi `unknown`; `recipient_ref` tidak dihapus sampai `sent`, sehingga operator masih dapat meninjau dan melakukan retry terkonfirmasi.
 - **Retensi & pembersihan:** Tidak menyimpan raw payload webhook maupun teks pesan asli pelanggan. Fungsi `purgeExpiredWebhookDeliveries({ retentionDays = 30 })` menghapus catatan selesai/gagal yang melewati masa retensi 30 hari.
+
+Migration `007_webhook_processing_recovery.sql` menambahkan kolom lease/fencing token tersebut serta indeks parsial untuk scan `processing` stale. Semua perbandingan lease memakai `NOW()` PostgreSQL. Recovery dibatasi batch, memakai `FOR UPDATE SKIP LOCKED`, dan tidak mengirim outbound secara otomatis.
 
 ---
 
