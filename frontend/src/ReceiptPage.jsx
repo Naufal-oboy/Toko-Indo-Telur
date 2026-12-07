@@ -1,8 +1,8 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import './ReceiptPage.css'
 import { ProfileAvatar, ProfileDialog, readDashboardProfile, saveDashboardProfile } from './DashboardProfile.jsx'
-import { dashboardRequest, readReceiptQueue, saveReceiptQueue } from './dashboardApi.js'
+import { apiRequest, dashboardRequest, readReceiptQueue, saveReceiptQueue } from './dashboardApi.js'
 import { readOfflineCatalog, saveOfflineCatalog } from './offlineCatalog.js'
 
 
@@ -34,6 +34,8 @@ const icons = {
   exit: 'M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h5 M9 12h12m-5-5 5 5-5 5',
   wifi: 'M2 8a16 16 0 0 1 20 0 M5 12a11 11 0 0 1 14 0 M8 16a6 6 0 0 1 8 0 M12 20h.01',
   person: 'M14 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M12 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M19 8v8m-4-4h8',
+  ledger: 'M6 3h11a2 2 0 0 1 2 2v16H8a2 2 0 0 1-2-2z M6 17a2 2 0 0 1 2-2h11 M10 7h5 M10 11h3',
+  more: 'M3.5 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0 M10.5 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0 M17.5 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0',
   arrow: 'M4 12h15m-7-7 7 7-7 7',
   check: 'm5 12 4 4L19 6',
   back: 'm15 6-6 6 6 6',
@@ -124,12 +126,17 @@ function exportReceipts(receipts) {
       [receipt.number, receipt.customer.name, receipt.customer.area, receipt.date, receipt.time.replace('.', ':'), receipt.total, historyStatuses[receipt.status], syncLabel(receipt)],
     ),
   ]
+  downloadCsv('riwayat-nota.csv', rows)
+}
+
+function downloadCsv(name, rows) {
   const csv = rows.map((row) => row.map((value) => {
     const field = String(value ?? '')
+    // Prefix cells a spreadsheet would run as a formula.
     const safeField = /^[\s]*[=+@-]|^[\t\r\n]/.test(field) ? "'" + field : field
     return '"' + safeField.replaceAll('"', '""') + '"'
   }).join(',')).join('\r\n')
-  downloadFile('riwayat-nota.csv', new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }))
+  downloadFile(name, new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }))
 }
 
 const historyPeriods = [
@@ -256,41 +263,82 @@ function ItemRows({ items, remove }) {
   ))
 }
 
-function Sidebar({ view, setView, pendingCount, profile }) {
-  const [expanded, setExpanded] = useState(false)
+const secondaryViews = new Set(['backup', 'sync', 'account'])
+
+function Sidebar({ view, setView, pendingCount, profile, editProfile, signOut }) {
+  // Phone only: the bottom tab bar keeps four main menus; the rest open from "Lainnya".
+  const [moreOpen, setMoreOpen] = useState(false)
+  const navRef = useRef(null)
+  const [notch, setNotch] = useState(null)
+  useLayoutEffect(() => {
+    const nav = navRef.current
+    // Slide only when the menu changes; layout shifts (fonts, resize) snap without animation.
+    const place = (still) => {
+      const active = nav.querySelector('[aria-current="page"]')
+      const next = active && { top: active.offsetTop, height: active.offsetHeight, still }
+      setNotch((prev) => prev && next && prev.top === next.top && prev.height === next.height ? prev : next)
+    }
+    place(false)
+    const observer = new ResizeObserver(() => place(true))
+    observer.observe(nav)
+    return () => observer.disconnect()
+  }, [view])
   const menus = [
-    ['new', 'receipt', 'Nota baru'], ['history', 'history', 'Riwayat'],
+    ['new', 'receipt', 'Nota baru'], ['history', 'history', 'Riwayat'], ['finance', 'ledger', 'Catatan keuangan', 'Keuangan'],
     ['products', 'box', 'Produk'], ['customers', 'shop', 'Pelanggan'],
-    ['backup', 'archive', 'Backup'], ['sync', 'sync', 'Sinkron'],
+    ['backup', 'archive', 'Backup'], ['sync', 'sync', 'Sinkron'], ['account', 'person', 'Akun'],
   ]
+  const syncCount = pendingCount > 0 && <span className="nota-count">{pendingCount}</span>
+
+  function open(key) {
+    setMoreOpen(false)
+    setView(key)
+  }
 
   return (
-    <aside className={'nota-sidebar' + (expanded ? ' nota-menu-expanded' : '')}>
-      <a className="nota-brand" href="/nota-baru">
-        <span className="nota-logo" aria-hidden="true"><i /></span>
-        <span><strong>{profile.sidebarTitle}</strong>{profile.sidebarSubtitle && <small>{profile.sidebarSubtitle}</small>}</span>
-      </a>
-      <button type="button" className="nota-menu-toggle" aria-expanded={expanded} aria-controls="nota-navigation" onClick={() => setExpanded(!expanded)}>
-        <span aria-hidden="true">{expanded ? '×' : '☰'}</span> Menu
+    <aside className="nota-sidebar">
+      <button type="button" className="nota-brand" aria-haspopup="dialog" aria-label={'Pengaturan profil ' + profile.name} onClick={editProfile}>
+        <ProfileAvatar profile={profile} />
+        <span><strong>{profile.name}</strong>{profile.sidebarTitle && <small>{profile.sidebarTitle}</small>}</span>
       </button>
-      <nav id="nota-navigation" aria-label="Menu nota">
-        {menus.map(([key, icon, label]) => (
+      <nav id="nota-navigation" aria-label="Menu nota" ref={navRef}>
+        {notch && <span className={'nota-notch' + (notch.still ? ' nota-notch-still' : '')} aria-hidden="true" style={{ '--notch-y': notch.top + 'px', '--notch-h': notch.height + 'px' }} />}
+        {menus.map(([key, icon, label, shortLabel]) => (
           <Fragment key={key}>
             {key === 'backup' && <hr />}
-            <button type="button" className={view === key ? 'nota-selected' : ''} aria-current={view === key ? 'page' : undefined}
-              onClick={() => { setExpanded(false); setView(key) }}>
-              <Icon name={icon} /> {label}{key === 'sync' && pendingCount > 0 && <span className="nota-count">{pendingCount}</span>}
+            <button type="button" data-view={key} className={(view === key ? 'nota-selected ' : '') + (secondaryViews.has(key) ? 'nota-nav-secondary' : '')}
+              aria-current={view === key ? 'page' : undefined} onClick={() => open(key)}>
+              <Icon name={icon} /> {shortLabel ? <><span className="nota-label-long">{label}</span><span className="nota-label-short">{shortLabel}</span></> : <span>{label}</span>}{key === 'sync' && syncCount}
             </button>
           </Fragment>
         ))}
+        <button type="button" className={'nota-more' + (secondaryViews.has(view) ? ' nota-selected' : '')} data-more
+          aria-expanded={moreOpen} aria-controls="nota-more-sheet" onClick={() => setMoreOpen(!moreOpen)}>
+          <Icon name="more" /> <span>Lainnya</span>
+          {pendingCount > 0 && <span className="nota-more-dot" role="img" aria-label={pendingCount + ' nota belum sinkron'} />}
+        </button>
       </nav>
-      <div className="nota-exit"><a href="/katalog-api"><Icon name="exit" /> Keluar</a></div>
+      {moreOpen && <>
+        <button type="button" className="nota-more-backdrop" aria-label="Tutup menu lainnya" onClick={() => setMoreOpen(false)} />
+        <div id="nota-more-sheet" className="nota-more-sheet" onKeyDown={(event) => event.key === 'Escape' && setMoreOpen(false)}>
+          {menus.filter(([key]) => secondaryViews.has(key)).map(([key, icon, label]) => (
+            <button key={key} type="button" className={view === key ? 'nota-selected' : undefined} aria-current={view === key ? 'page' : undefined}
+              onClick={() => open(key)} autoFocus={key === 'backup'}>
+              <Icon name={icon} /> {label}{key === 'sync' && syncCount}
+            </button>
+          ))}
+          <button type="button" onClick={signOut}><Icon name="exit" /> Keluar</button>
+        </div>
+      </>}
+      <div className="nota-exit"><button type="button" onClick={signOut}><Icon name="exit" /> <span>Keluar</span></button></div>
     </aside>
   )
 }
 
-export default function ReceiptPage({ initialView = 'new' }) {
-  const [profile, setProfile] = useState(readDashboardProfile)
+export default function ReceiptPage({ initialView = 'new', account, setAccount, signOut }) {
+  const [localProfile, setProfile] = useState(readDashboardProfile)
+  // The name belongs to the login account; photo and store titles stay per device.
+  const profile = { ...localProfile, name: account.displayName }
   const [editingProfile, setEditingProfile] = useState(false)
   const [directory, setDirectory] = useState([])
   const [items, setItems] = useState([])
@@ -302,6 +350,7 @@ export default function ReceiptPage({ initialView = 'new' }) {
   const [step, setStep] = useState(0)
   const [quantities, setQuantities] = useState({})
   const [savedReceipts, setReceipts] = useState([])
+  const [incomeEntries, setIncomeEntries] = useState([])
   const [queue, setQueue] = useState(readReceiptQueue)
   const queueRef = useRef(queue)
   const [receiptNumber, setReceiptNumber] = useState(null)
@@ -345,6 +394,7 @@ export default function ReceiptPage({ initialView = 'new' }) {
     setItems(data.items)
     setCustomUnits(data.productUnits ?? [])
     setReceipts(data.receipts)
+    setIncomeEntries(data.incomeEntries ?? [])
     setLastBackup(data.lastBackup ? formatBackupDate(new Date(data.lastBackup)) : 'Belum ada backup')
     setLastSync(data.lastSync ? formatBackupDate(new Date(data.lastSync)) : '')
     setLoadError('')
@@ -743,21 +793,33 @@ export default function ReceiptPage({ initialView = 'new' }) {
     }, 'Produk gagal dihapus.')
   }
 
+  function addIncome(values) {
+    return mutate(async () => {
+      await dashboardRequest('/income', 'POST', values)
+      await refresh()
+      notify('success', 'Pemasukan dicatat.', values.description + ' · ' + money(values.amount))
+    }, 'Pemasukan gagal dicatat.')
+  }
+
+  function removeIncome(entry) {
+    if (!window.confirm('Hapus pemasukan "' + entry.description + '"?')) return Promise.resolve(false)
+    return mutate(async () => {
+      await dashboardRequest('/income/' + entry.id, 'DELETE')
+      await refresh()
+      notify('success', 'Pemasukan dihapus.', entry.description)
+    }, 'Pemasukan gagal dihapus.')
+  }
+
   return (
     <div className="nota-page">
       {notification && <OperationToast notification={notification} dismiss={setNotification} />}
-      <Sidebar view={view} setView={openView} pendingCount={pendingCount} profile={profile} />
+      <Sidebar view={view} setView={openView} pendingCount={pendingCount} profile={profile} editProfile={() => setEditingProfile(true)} signOut={signOut} />
       {editingProfile && <ProfileDialog profile={profile} save={saveProfile} close={() => setEditingProfile(false)} />}
       <div className="nota-workspace">
         <header className="nota-topbar">
           <div className="nota-store-heading"><strong>{profile.storeName}</strong><div className="nota-date">{longHistoryDate.format(new Date())}</div></div>
           <div className="nota-account">
-            <span className={'nota-online' + (!isOnline || loadError ? ' nota-offline' : '')}><Icon name="wifi" /> {loading ? 'Memuat' : !isOnline || loadError ? 'Offline' : 'Online'}</span>
-            <button type="button" className="nota-profile-trigger" aria-haspopup="dialog"
-              aria-label={'Pengaturan profil ' + profile.name} onClick={() => setEditingProfile(true)}>
-              <ProfileAvatar profile={profile} /><strong>{profile.name}</strong>
-            </button>
-          </div>
+            <span className={'nota-online' + (!isOnline || loadError ? ' nota-offline' : '')}><Icon name="wifi" /> {loading ? 'Memuat' : !isOnline || loadError ? 'Offline' : 'Online'}</span>          </div>
         </header>
 
         <main className="nota-content">
@@ -891,12 +953,16 @@ export default function ReceiptPage({ initialView = 'new' }) {
               setQuantities(Object.fromEntries(availableItems.map((item) => [itemKey(item), Math.min(item.stock, readQuantity(receipt.quantities, itemKey(item)))])))
               setNotice('Periksa barang dan jumlah sebelum menyimpan nota baru.')
             }} />}
+          {view === 'finance' && <FinanceView receipts={savedReceipts} entries={incomeEntries} add={addIncome} remove={removeIncome}
+            busy={busy} offline={!isOnline || Boolean(loadError)} notify={notify} />}
           {view === 'products' && <ProductsView items={availableItems} customUnits={customUnits} addUnit={addProductUnit}
             save={saveItem} archive={archiveItem} busy={busy} savingUnit={activeOperation === 'product-unit'} />}
           {view === 'backup' && <BackupView items={items} customers={directory} receipts={savedReceipts} lastBackup={lastBackup}
             exportBackup={exportBackup} restore={restoreBackup} busy={busy} exporting={activeOperation === 'backup'} notify={notify} />}
           {view === 'sync' && <SyncView receipts={receipts} lastSync={lastSync} sync={syncReceipts} discard={discardReceipt} review={reviewQueuedReceipt}
             busy={busy} syncing={activeOperation === 'sync'} />}
+          {view === 'account' && <AccountView account={account} setAccount={setAccount} signOut={signOut} profile={profile}
+            editProfile={() => setEditingProfile(true)} notify={notify} />}
         </main>
       </div>
     </div>
@@ -1013,6 +1079,239 @@ function syncStatus(receipt) {
 function syncLabel(receipt) {
   const status = syncStatus(receipt)
   return status === 'success' ? 'Tersinkron' : syncStatuses[status][0]
+}
+
+function AccountView({ account, setAccount, signOut, profile, editProfile, notify }) {
+  const [saving, setSaving] = useState('')
+
+  async function saveAccount(event) {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    setSaving('account')
+    try {
+      setAccount(await apiRequest('/api/auth/account', 'PUT', { username: form.get('username'), displayName: form.get('displayName'), phone: form.get('phone') }))
+      notify('success', 'Data akun disimpan.')
+    } catch (error) {
+      notify('error', 'Data akun belum disimpan.', error.message)
+    } finally {
+      setSaving('')
+    }
+  }
+
+  async function changePassword(event) {
+    event.preventDefault()
+    const formElement = event.currentTarget
+    const form = new FormData(formElement)
+    if (form.get('newPassword') !== form.get('confirmPassword')) {
+      notify('error', 'Password baru belum sama.', 'Ketik password baru yang sama di kedua kolom.')
+      return
+    }
+    setSaving('password')
+    try {
+      await apiRequest('/api/auth/password', 'PUT', { currentPassword: form.get('currentPassword'), newPassword: form.get('newPassword') })
+      formElement.reset()
+      notify('success', 'Password diganti.', 'Perangkat lain yang memakai akun ini sudah dikeluarkan.')
+    } catch (error) {
+      notify('error', 'Password belum diganti.', error.message)
+    } finally {
+      setSaving('')
+    }
+  }
+
+  return (
+    <div className="nota-maintenance">
+      <div className="nota-heading"><div><h1>Akun</h1><p>Atur nama, username, dan password untuk masuk ke kasir.</p></div></div>
+      <div className="nota-account-grid">
+        <section className="nota-order-panel nota-account-card nota-account-summary">
+          <ProfileAvatar profile={profile} />
+          <h2>{account.displayName}</h2>
+          <p>@{account.username}</p>
+          <button type="button" onClick={editProfile}><Icon name="person" /> Ubah foto dan tampilan toko</button>
+          <button type="button" className="nota-text-button" onClick={signOut}><Icon name="exit" /> Keluar dari perangkat ini</button>
+        </section>
+        <form className="nota-order-panel nota-account-card" onSubmit={saveAccount}>
+          <h2>Data login</h2>
+          <label>Nama tampilan<input name="displayName" defaultValue={account.displayName} maxLength={80} required /></label>
+          <label>Username<input name="username" defaultValue={account.username} minLength={3} maxLength={32} pattern="[a-zA-Z0-9._]+"
+            autoCapitalize="none" spellCheck="false" autoComplete="username" required /></label>
+          <p className="nota-account-hint">Huruf kecil, angka, titik, atau garis bawah. Dipakai saat masuk.</p>
+          <label>Nomor WhatsApp<input name="phone" type="tel" inputMode="tel" autoComplete="tel" placeholder="081234567890"
+            defaultValue={account.phone ? '0' + account.phone.slice(2) : ''} /></label>
+          <p className="nota-account-hint">{account.phone ? 'Kode OTP lupa password dikirim ke nomor ini.' : 'Isi supaya bisa memulihkan akun lewat kode OTP kalau lupa password.'}</p>
+          <button className="nota-primary" type="submit" disabled={saving !== ''}>{saving === 'account' ? 'Menyimpan…' : 'Simpan data login'}</button>
+        </form>
+        <form className="nota-order-panel nota-account-card" onSubmit={changePassword}>
+          <h2>Ganti password</h2>
+          <label>Password saat ini<input name="currentPassword" type="password" autoComplete="current-password" required /></label>
+          <label>Password baru<input name="newPassword" type="password" autoComplete="new-password" minLength={8} maxLength={128} required /></label>
+          <label>Ulangi password baru<input name="confirmPassword" type="password" autoComplete="new-password" minLength={8} maxLength={128} required /></label>
+          <p className="nota-account-hint">Minimal 8 karakter. Perangkat lain akan otomatis keluar.</p>
+          <button className="nota-primary" type="submit" disabled={saving !== ''}>{saving === 'password' ? 'Mengganti…' : 'Ganti password'}</button>
+        </form>
+      </div>
+    </div>
+  )
+}
+
+const makassarDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Makassar' })
+const monthNames = Array.from({ length: 12 }, (_, index) => new Intl.DateTimeFormat('id-ID', { month: 'long' }).format(new Date(2026, index, 15)))
+const incomeCategories = ['Penjualan lain', 'Titipan', 'Lain-lain']
+const financePageSize = 10
+
+function financeDateLabel(date) {
+  return shortHistoryDate.format(new Date(date + 'T12:00:00+08:00'))
+}
+
+function IncomeDialog({ save, close, busy }) {
+  const today = historyDate()
+  async function submit(event) {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    const saved = await save({
+      date: form.get('date'),
+      description: form.get('description').trim(),
+      category: form.get('category').trim(),
+      amount: Number(form.get('amount')),
+    })
+    if (saved) close()
+  }
+  return (
+    <dialog className="nota-customer-dialog" aria-labelledby="nota-income-title"
+      ref={(element) => { if (element && !element.open) element.showModal() }}
+      onCancel={(event) => { event.preventDefault(); close() }}>
+      <form onSubmit={submit}>
+        <header><h2 id="nota-income-title">Catat pemasukan</h2><button type="button" aria-label="Tutup" onClick={close}>×</button></header>
+        <div className="nota-customer-fields">
+          <label>Tanggal<input name="date" type="date" defaultValue={today} max={today} required /></label>
+          <label>Keterangan<input name="description" placeholder="Misal: Jual kardus bekas" maxLength={200} required pattern=".*\S.*" /></label>
+          <label>Kategori
+            <input name="category" list="nota-income-categories" defaultValue="Lain-lain" maxLength={60} required pattern=".*\S.*" />
+            <datalist id="nota-income-categories">{incomeCategories.map((category) => <option key={category} value={category} />)}</datalist>
+          </label>
+          <label>Nominal (Rp)<input name="amount" type="number" inputMode="decimal" min="0.01" step="0.01" placeholder="Misal: 25000" required /></label>
+          <p className="nota-account-hint">Pemasukan dari nota yang sudah dibayar tercatat otomatis. Isi ini hanya untuk uang masuk di luar nota.</p>
+        </div>
+        <footer><button type="button" onClick={close}>Batal</button><button type="submit" disabled={busy} className="nota-primary">Simpan pemasukan</button></footer>
+      </form>
+    </dialog>
+  )
+}
+
+function FinanceView({ receipts, entries, add, remove, busy, offline, notify }) {
+  const [today] = useState(historyDate)
+  const [month, setMonth] = useState(today.slice(5, 7))
+  const [year, setYear] = useState(today.slice(0, 4))
+  const [query, setQuery] = useState('')
+  const [page, setPage] = useState(1)
+  const [adding, setAdding] = useState(false)
+
+  // Paid receipts count on the day they were paid; manual entries on their own date.
+  const records = [
+    ...receipts.filter((receipt) => receipt.paymentStatus === 'paid' && receipt.paidAt).map((receipt) => ({
+      key: 'nota-' + receipt.number, date: makassarDay.format(new Date(receipt.paidAt)),
+      title: 'Penjualan nota ' + receipt.number, detail: receipt.customer.name, category: 'Penjualan', amount: receipt.total,
+    })),
+    ...entries.map((entry) => ({
+      key: 'manual-' + entry.id, entry, date: entry.date,
+      title: entry.description, detail: 'Dicatat manual', category: entry.category, amount: entry.amount,
+    })),
+  ].sort((a, b) => b.date.localeCompare(a.date) || a.key.localeCompare(b.key))
+  const years = [...new Set([today.slice(0, 4), ...records.map((record) => record.date.slice(0, 4))])].sort().reverse()
+  const prefix = year + (month === 'all' ? '' : '-' + month)
+  const search = query.trim().toLocaleLowerCase('id-ID')
+  const visible = records.filter((record) => record.date.startsWith(prefix) &&
+    (record.title + ' ' + record.detail + ' ' + record.category).toLocaleLowerCase('id-ID').includes(search))
+  const total = visible.reduce((sum, record) => sum + record.amount, 0)
+  const average = visible.length ? Math.round(total / visible.length) : 0
+  const periodLabel = month === 'all' ? 'Tahun ' + year : monthNames[Number(month) - 1] + ' ' + year
+  const pages = Math.max(1, Math.ceil(visible.length / financePageSize))
+  const currentPage = Math.min(page, pages)
+  const shown = visible.slice((currentPage - 1) * financePageSize, currentPage * financePageSize)
+  const firstPage = Math.max(1, Math.min(currentPage - 2, pages - 4))
+  const pageNumbers = Array.from({ length: Math.min(5, pages) }, (_, index) => firstPage + index)
+
+  function filter(update) {
+    update()
+    setPage(1)
+  }
+
+  function exportFinance() {
+    downloadCsv('catatan-keuangan-' + prefix + '.csv', [
+      ['Tanggal', 'Keterangan', 'Pelanggan / catatan', 'Kategori', 'Jenis', 'Nominal (Rp)'],
+      ...visible.map((record) => [record.date, record.title, record.detail, record.category, 'Masuk', record.amount]),
+    ])
+    notify('success', 'File CSV siap diunduh.', visible.length + ' pemasukan · ' + periodLabel)
+  }
+
+  return (
+    <div className="nota-finance">
+      <div className="nota-heading nota-history-heading">
+        <div><h1>Catatan keuangan</h1><p>Ringkasan dan riwayat pemasukan usaha dalam satu tempat.</p></div>
+        <div className="nota-finance-actions">
+          <button type="button" disabled={!visible.length} onClick={exportFinance}><Icon name="download" /> Ekspor CSV</button>
+          <button type="button" className="nota-primary" disabled={busy || offline} title={offline ? 'Sambungkan ke server untuk mencatat pemasukan.' : undefined}
+            aria-haspopup="dialog" onClick={() => setAdding(true)}>+ Pemasukan</button>
+        </div>
+      </div>
+      {adding && <IncomeDialog save={add} close={() => setAdding(false)} busy={busy} />}
+
+      <section className="nota-finance-summary" aria-label={'Ringkasan ' + periodLabel}>
+        <div className="nota-finance-card nota-finance-total"><span>Total pemasukan</span><strong>{money(total)}</strong><small>{periodLabel}</small></div>
+        <div className="nota-finance-card"><span>Transaksi pemasukan</span><strong>{visible.length} transaksi</strong><small>Tercatat pada periode ini</small></div>
+        <div className="nota-finance-card"><span>Rata-rata per transaksi</span><strong>{money(average)}</strong><small>Total pemasukan ÷ {visible.length} transaksi</small></div>
+      </section>
+
+      <section className="nota-order-panel nota-finance-filters" aria-labelledby="nota-finance-report">
+        <h2 id="nota-finance-report">Laporan pemasukan</h2>
+        <div className="nota-finance-filter-row">
+          <label>Bulan
+            <select value={month} onChange={(event) => filter(() => setMonth(event.target.value))}>
+              <option value="all">Semua bulan</option>
+              {monthNames.map((name, index) => <option key={name} value={String(index + 1).padStart(2, '0')}>{name}</option>)}
+            </select>
+          </label>
+          <label>Tahun
+            <select value={year} onChange={(event) => filter(() => setYear(event.target.value))}>
+              {years.map((value) => <option key={value} value={value}>{value}</option>)}
+            </select>
+          </label>
+          <label className="nota-item-search"><Icon name="search" /><input type="search" aria-label="Cari nota atau pelanggan" placeholder="Cari nota atau pelanggan…"
+            value={query} onChange={(event) => filter(() => setQuery(event.target.value))} /></label>
+        </div>
+        <p className="nota-finance-hint">Pilih “Semua bulan” untuk melihat laporan tahunan.</p>
+      </section>
+
+      <section className="nota-order-panel nota-finance-history" aria-labelledby="nota-finance-list">
+        <header><h2 id="nota-finance-list">Riwayat pemasukan</h2><span>{visible.length} pemasukan</span></header>
+        <table className="nota-finance-table" aria-labelledby="nota-finance-list">
+          <thead><tr><th scope="col">Tanggal</th><th scope="col">Keterangan</th><th scope="col">Kategori</th><th scope="col">Jenis</th><th scope="col">Nominal</th><th scope="col"><span className="nota-visually-hidden">Aksi</span></th></tr></thead>
+          <tbody>
+            {shown.map((record) => (
+              <tr key={record.key}>
+                <td><time dateTime={record.date}>{financeDateLabel(record.date)}</time></td>
+                <th scope="row"><strong>{record.title}</strong><small>{record.detail}</small></th>
+                <td>{record.category}</td>
+                <td><span className="nota-finance-in">Masuk</span></td>
+                <td className="nota-finance-amount">+{money(record.amount)}</td>
+                <td>{record.entry && <button type="button" className="nota-finance-remove" disabled={busy || offline}
+                  aria-label={'Hapus pemasukan ' + record.title} onClick={() => remove(record.entry)}><Icon name="trash" /></button>}</td>
+              </tr>
+            ))}
+            {!shown.length && <tr><td colSpan={6} className="nota-finance-empty">
+              {records.length ? 'Tidak ada pemasukan yang cocok di ' + periodLabel + '.' : 'Belum ada pemasukan. Nota yang sudah dibayar akan muncul di sini.'}
+            </td></tr>}
+          </tbody>
+        </table>
+        <footer>
+          <span>{visible.length ? 'Menampilkan ' + ((currentPage - 1) * financePageSize + 1) + '–' + ((currentPage - 1) * financePageSize + shown.length) + ' dari ' + visible.length + ' pemasukan' : 'Tidak ada data'}</span>
+          {pages > 1 && <nav className="nota-finance-pages" aria-label="Halaman riwayat pemasukan">
+            {pageNumbers.map((number) => <button key={number} type="button" aria-current={number === currentPage ? 'page' : undefined} onClick={() => setPage(number)}>{number}</button>)}
+          </nav>}
+        </footer>
+      </section>
+      <p className="nota-finance-note">Total pemasukan adalah uang masuk yang tercatat, bukan laba usaha.</p>
+    </div>
+  )
 }
 
 function SyncView({ receipts, lastSync, sync, discard, review, busy, syncing }) {

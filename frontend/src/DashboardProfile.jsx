@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 
 const profileKey = 'indo-telur-dashboard-profile-v1'
 const profileFields = [
-  ['name', 'Nama profil', 80],
   ['storeName', 'Nama toko', 100],
   ['sidebarTitle', 'Judul sidebar', 45],
   ['sidebarSubtitle', 'Subjudul sidebar', 60],
@@ -97,8 +96,8 @@ export function ProfileDialog({ profile, save, close }) {
     event.preventDefault()
     const form = new FormData(event.currentTarget)
     const fields = Object.fromEntries(profileFields.map(([key]) => [key, form.get(key).trim()]))
-    if (!fields.name || !fields.storeName || !fields.sidebarTitle) {
-      setError('Isi nama profil, nama toko, dan judul sidebar.')
+    if (!fields.storeName || !fields.sidebarTitle) {
+      setError('Isi nama toko dan judul sidebar.')
       return
     }
     try {
@@ -113,7 +112,7 @@ export function ProfileDialog({ profile, save, close }) {
     <dialog ref={dialog} className="nota-editor-dialog" aria-labelledby="nota-profile-title" onClose={close}>
       <form onSubmit={submit}>
         <header>
-          <h2 id="nota-profile-title">Pengaturan profil</h2>
+          <h2 id="nota-profile-title">Foto &amp; tampilan toko</h2>
           <button type="button" aria-label="Tutup" onClick={() => dialog.current.close()}>×</button>
         </header>
         <div className="nota-profile-fields">

@@ -120,9 +120,14 @@ async function snapshot(client) {
     ORDER BY t.transaction_date DESC, t.id DESC
   `);
   const { rows: settings } = await client.query("SELECT name, value FROM dashboard_settings");
+  const { rows: incomeEntries } = await client.query(`
+    SELECT id::text AS id, to_char(entry_date, 'YYYY-MM-DD') AS date, description, category, amount::float8 AS amount
+    FROM income_entries ORDER BY entry_date DESC, id DESC
+  `);
   const legacyCustomer = { name: "Pelanggan umum", owner: "", area: "", initial: "P" };
   return {
     items: products.map(product), customers: customers.map(customer), productUnits: productUnits.map(({ name }) => name),
+    incomeEntries,
     receipts: sales.map((sale) => ({
       number: sale.invoice_number, clientId: sale.client_transaction_id, createdAt: sale.transaction_date,
       date: dateFormat.format(sale.transaction_date), time: timeFormat.format(sale.transaction_date).replace(":", "."),
@@ -373,6 +378,29 @@ router.patch("/receipts/:number/payment", async (req, res) => {
   reply(res, payment);
 });
 
+function incomeInput(body) {
+  const date = body.date;
+  const parsed = typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) ? new Date(date + "T00:00:00Z") : null;
+  if (!parsed || !Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date ||
+      parsed.getTime() > Date.now() + 86400000) fail("Tanggal pemasukan tidak valid.");
+  return [date, text(body.description, "Keterangan", 200, true), text(body.category, "Kategori", 60, true),
+    decimal(body.amount, 2, 999999999999.99, 0.01)];
+}
+
+router.post("/income", async (req, res) => {
+  const { rows: [entry] } = await pool.query(`
+    INSERT INTO income_entries (entry_date, description, category, amount, created_by) VALUES ($1,$2,$3,$4,$5)
+    RETURNING id::text AS id, to_char(entry_date, 'YYYY-MM-DD') AS date, description, category, amount::float8 AS amount
+  `, [...incomeInput(req.body), req.user?.id ?? null]);
+  reply(res, entry, 201);
+});
+
+router.delete("/income/:id", async (req, res) => {
+  const result = await pool.query("DELETE FROM income_entries WHERE id=$1 RETURNING id::text AS id", [id(req.params.id)]);
+  if (!result.rowCount) fail("Pemasukan tidak ditemukan.", 404);
+  reply(res, result.rows[0]);
+});
+
 router.post("/backup", async (_req, res) => {
   const data = await atomic(async (client) => {
     await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
@@ -384,14 +412,14 @@ router.post("/backup", async (_req, res) => {
 });
 
 router.post("/restore", async (req, res) => {
-  const { version, items, customers, receipts, productUnits = [] } = req.body;
-  if (version !== 2 || ![items, customers, receipts, productUnits].every(Array.isArray) ||
+  const { version, items, customers, receipts, productUnits = [], incomeEntries = [] } = req.body;
+  if (version !== 2 || ![items, customers, receipts, productUnits, incomeEntries].every(Array.isArray) || incomeEntries.length > 50000 ||
       items.length > 10000 || customers.length > 10000 || receipts.length > 25000 ||
       productUnits.length > 10000) fail("File backup tidak valid.");
   const paymentStates = receipts.map(restorePaymentState);
   await atomic(async (client) => {
-    await client.query("LOCK TABLE customers, products, transactions IN SHARE ROW EXCLUSIVE MODE");
-    const { rows: [state] } = await client.query("SELECT EXISTS (SELECT FROM customers UNION ALL SELECT FROM products UNION ALL SELECT FROM transactions) AS occupied");
+    await client.query("LOCK TABLE customers, products, transactions, income_entries IN SHARE ROW EXCLUSIVE MODE");
+    const { rows: [state] } = await client.query("SELECT EXISTS (SELECT FROM customers UNION ALL SELECT FROM products UNION ALL SELECT FROM transactions UNION ALL SELECT FROM income_entries) AS occupied");
     if (state.occupied) fail("Pemulihan membutuhkan database kosong agar data dan catatan stok yang ada tetap aman.", 409);
     for (const unit of productUnits) await saveProductUnit(client, unit);
     const productIds = new Map();
@@ -443,6 +471,9 @@ router.post("/restore", async (req, res) => {
         INSERT INTO sync_records (client_transaction_id, device_id, server_transaction_id, status, processed_at)
         VALUES ($1,'backup',$2,'processed',NOW())
       `, [receipt.clientId, sale.id]);
+    }
+    for (const entry of incomeEntries) {
+      await client.query("INSERT INTO income_entries (entry_date, description, category, amount) VALUES ($1,$2,$3,$4)", incomeInput(entry ?? {}));
     }
     if (invoiceSequence) await client.query("SELECT setval('dashboard_invoice_seq', $1)", [invoiceSequence]);
     await client.query("INSERT INTO dashboard_settings VALUES ('lastBackup', NOW()), ('lastSync', NOW()) ON CONFLICT (name) DO UPDATE SET value=excluded.value");

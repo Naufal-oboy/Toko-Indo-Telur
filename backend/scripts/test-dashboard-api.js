@@ -36,18 +36,29 @@ try {
   await pool.query(await readFile(new URL("../src/database/migrations/003_payment_workflow.sql", import.meta.url), "utf8"));
   await pool.query(await readFile(new URL("../src/database/migrations/004_fix_payment_state_constraint.sql", import.meta.url), "utf8"));
   await pool.query(await readFile(new URL("../src/database/migrations/006_product_units.sql", import.meta.url), "utf8"));
+  await pool.query(await readFile(new URL("../src/database/migrations/008_user_accounts.sql", import.meta.url), "utf8"));
+  await pool.query(await readFile(new URL("../src/database/migrations/009_password_reset_otp.sql", import.meta.url), "utf8"));
+  await pool.query(await readFile(new URL("../src/database/migrations/010_income_entries.sql", import.meta.url), "utf8"));
+  const { hashPassword } = await import("../src/auth.js");
+  await pool.query("INSERT INTO users (username, display_name, password_hash) VALUES ('uji', 'Uji', $1)", [await hashPassword("rahasia-uji")]);
   const { rows: [legacyUnpaid] } = await pool.query("SELECT payment_method, paid_at FROM transactions WHERE client_transaction_id=$1", [legacyUnpaidId]);
   assert.equal(legacyUnpaid.payment_method, null);
   assert.equal(legacyUnpaid.paid_at, null);
   const { app } = await import("../src/server.js");
   server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const base = "http://127.0.0.1:" + server.address().port + "/api/dashboard";
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const base = origin + "/api/dashboard";
+  const login = await fetch(origin + "/api/auth/login", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: "uji", password: "rahasia-uji" }),
+  });
+  assert.equal(login.status, 200);
+  const session = login.headers.get("set-cookie").split(";")[0];
 
   async function request(path = "", method = "GET", body, status = 200) {
     const response = await fetch(base + path, {
       method,
-      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+      headers: body === undefined ? { Cookie: session } : { "Content-Type": "application/json", Cookie: session },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const result = await response.json();
@@ -188,6 +199,17 @@ try {
   assert.equal(unit.name.toLowerCase(), "botol");
   assert.equal(duplicateUnit.name, unit.name);
   assert.deepEqual((await request()).productUnits, [unit.name]);
+  // Manual income: validated, listed in the snapshot, deletable, and carried through backup/restore.
+  const income = await request("/income", "POST", { date: "2026-11-20", description: "Jual kardus bekas", category: "Lain-lain", amount: 25000.5 }, 201);
+  assert.deepEqual({ ...income, id: undefined }, { id: undefined, date: "2026-11-20", description: "Jual kardus bekas", category: "Lain-lain", amount: 25000.5 });
+  await request("/income", "POST", { date: "2026-11-20", description: "Nol", category: "Lain-lain", amount: 0 }, 400);
+  await request("/income", "POST", { date: "2026-02-30", description: "Tanggal salah", category: "Lain-lain", amount: 1000 }, 400);
+  await request("/income", "POST", { date: "2999-01-01", description: "Masa depan", category: "Lain-lain", amount: 1000 }, 400);
+  await request("/income", "POST", { date: "2026-11-20", description: " ", category: "Lain-lain", amount: 1000 }, 400);
+  const mistaken = await request("/income", "POST", { date: "2026-11-21", description: "Salah input", category: "Titipan", amount: 1000 }, 201);
+  assert.equal((await request("/income/" + mistaken.id, "DELETE")).id, mistaken.id);
+  await request("/income/" + mistaken.id, "DELETE", undefined, 404);
+  assert.deepEqual((await request()).incomeEntries.map((entry) => entry.id), [income.id]);
   const backup = await request("/backup", "POST");
   assert.equal(backup.version, 2);
   assert.ok(backup.lastBackup);
@@ -200,7 +222,7 @@ try {
 
   // Reset fixtures only after proving this pool is using the schema created above.
   await pool.query(`TRUNCATE "${schema}".sync_records, "${schema}".stock_movements, "${schema}".transaction_items,
-    "${schema}".transactions, "${schema}".products, "${schema}".customers, "${schema}".product_units RESTART IDENTITY`);
+    "${schema}".transactions, "${schema}".products, "${schema}".customers, "${schema}".income_entries, "${schema}".product_units RESTART IDENTITY`);
   const invalid = structuredClone(backup);
   invalid.receipts[transferredReceiptIndex] = { ...invalid.receipts[transferredReceiptIndex], total: 0 };
   await request("/restore", "POST", invalid, 400);
@@ -221,7 +243,7 @@ try {
 
   const malformedResponse = await fetch(base + "/restore", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Cookie: session },
     body: "{invalid-json",
   });
   assert.equal(malformedResponse.status, 400);
@@ -247,7 +269,7 @@ try {
   assert.equal(restoredTransfer.paidAt, null);
 
   await pool.query(`TRUNCATE "${schema}".sync_records, "${schema}".stock_movements, "${schema}".transaction_items,
-    "${schema}".transactions, "${schema}".products, "${schema}".customers RESTART IDENTITY`);
+    "${schema}".transactions, "${schema}".products, "${schema}".customers, "${schema}".income_entries RESTART IDENTITY`);
   const legacyUnpaidBackup = structuredClone(backup);
   legacyUnpaidBackup.receipts[transferredReceiptIndex] = {
     ...legacyUnpaidBackup.receipts[transferredReceiptIndex], paymentStatus: "unpaid", paymentMethod: "cash",
@@ -260,10 +282,12 @@ try {
   assert.equal(legacyReceipt.paidAt, null);
 
   await pool.query(`TRUNCATE "${schema}".sync_records, "${schema}".stock_movements, "${schema}".transaction_items,
-    "${schema}".transactions, "${schema}".products, "${schema}".customers RESTART IDENTITY`);
+    "${schema}".transactions, "${schema}".products, "${schema}".customers, "${schema}".income_entries RESTART IDENTITY`);
   const restoredLatest = await request("/restore", "POST", backup);
   const restoredLatestTransfer = restoredLatest.receipts.find((receipt) => receipt.number === first.number);
   assert.equal(new Date(restoredLatestTransfer.paidAt).getTime(), new Date(backedUpTransfer.paidAt).getTime());
+  assert.deepEqual(restoredLatest.incomeEntries.map(({ date, description, category, amount }) => ({ date, description, category, amount })),
+    [{ date: "2026-11-20", description: "Jual kardus bekas", category: "Lain-lain", amount: 25000.5 }]);
 
   const postRestoreProduct = await request("/products", "POST", { name: "Beras uji", category: "Beras", unit: "kg", price: 15000, stock: 10 }, 201);
   const postRestoreReceipt = await request("/receipts", "POST", {

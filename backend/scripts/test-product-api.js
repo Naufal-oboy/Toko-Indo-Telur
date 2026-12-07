@@ -2,6 +2,7 @@ import "dotenv/config";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { pool } from "../src/config/database.js";
+import { hashPassword } from "../src/auth.js";
 
 const { app } = await import("../src/server.js");
 const server = await new Promise((resolve) => {
@@ -12,17 +13,20 @@ const baseUrl = `http://127.0.0.1:${address.port}`;
 const testSuffix = `${Date.now()}-${randomUUID().slice(0, 8)}`;
 const createdProductIds = [];
 let relatedTransactionId;
+const testUsername = `uji_${randomUUID().slice(0, 8)}`;
+let session;
 
 async function request(method, path, body) {
   const response = await fetch(`${baseUrl}${path}`, {
     method,
-    headers: body ? { "Content-Type": "application/json" } : undefined,
+    headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...(session ? { Cookie: session } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
 
   return {
     status: response.status,
     body: await response.json(),
+    cookie: response.headers.get("set-cookie")?.split(";")[0],
   };
 }
 
@@ -33,6 +37,7 @@ function expectStatus(response, expectedStatus, label) {
 }
 
 async function cleanup() {
+  await pool.query("DELETE FROM users WHERE username = $1", [testUsername]);
   if (relatedTransactionId) {
     await pool.query("DELETE FROM transaction_items WHERE transaction_id = $1", [relatedTransactionId]);
     await pool.query("DELETE FROM transactions WHERE id = $1", [relatedTransactionId]);
@@ -44,6 +49,12 @@ async function cleanup() {
 }
 
 try {
+  await pool.query("INSERT INTO users (username, display_name, password_hash) VALUES ($1, $1, $2)", [testUsername, await hashPassword("rahasia-uji")]);
+  expectStatus(await request("POST", "/api/products", { name: "Tanpa sesi", price: 1 }), 401, "tulis produk tanpa login ditolak");
+  const login = await request("POST", "/api/auth/login", { username: testUsername, password: "rahasia-uji" });
+  expectStatus(login, 200, "login akun uji");
+  session = login.cookie;
+
   expectStatus(await request("GET", "/api/health"), 200, "health check");
   expectStatus(await request("GET", "/api/db-check"), 200, "database check");
 

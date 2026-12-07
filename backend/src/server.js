@@ -6,6 +6,8 @@ import { pool } from "./config/database.js";
 import productRoutes from "./routes/products.routes.js";
 import dashboardRoutes from "./routes/dashboard.routes.js";
 import chatbotRoutes from "./routes/chatbot.routes.js";
+import authRoutes from "./routes/auth.routes.js";
+import { requireAuth } from "./auth.js";
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -20,11 +22,15 @@ function captureWebhookRawBody(req, _res, buf) {
   }
 }
 
+app.use("/api/auth", express.json(), authRoutes);
+// Auth runs before the 10 MB restore parser so anonymous requests are rejected without reading big bodies.
+app.use("/api/dashboard", requireAuth);
 app.use("/api/dashboard/restore", express.json({ limit: "10mb" }));
 app.use("/api/dashboard", express.json(), dashboardRoutes);
 app.use(express.json({ verify: captureWebhookRawBody }));
 app.use(express.urlencoded({ extended: false, verify: captureWebhookRawBody }));
-app.use("/api/products", productRoutes);
+// GET stays public: the AI chatbot reads the catalog server-to-server. Writes need a signed-in user.
+app.use("/api/products", (req, res, next) => (req.method === "GET" ? next() : requireAuth(req, res, next)), productRoutes);
 app.use("/api/chatbot", chatbotRoutes);
 
 // Cek backend
