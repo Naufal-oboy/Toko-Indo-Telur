@@ -349,6 +349,26 @@ class TestSuggestReplyEndpoint:
         )
         assert not ok and reason == "missing_required_order_format_fields"
 
+        # Invented complaint workflow without manual owner handoff in lainnya (MINOR-03)
+        ok, reason = validate_generated_reply(
+            "Mohon maaf atas kendalanya Kak, silakan kirim foto dan video barang yang pecah ya.",
+            intent="lainnya",
+            query_status="not_applicable",
+            matched_product=None,
+            auto_reply_stock_enabled=True,
+        )
+        assert not ok and reason == "missing_manual_owner_handoff"
+
+        # Valid manual owner handoff in lainnya
+        ok, reason = validate_generated_reply(
+            "Mohon maaf atas kendalanya Kak, pemilik Toko Indo Telur akan segera membalas pesan Anda secara manual.",
+            intent="lainnya",
+            query_status="not_applicable",
+            matched_product=None,
+            auto_reply_stock_enabled=True,
+        )
+        assert ok and reason is None
+
     @pytest.mark.parametrize(
         ("bad_gemini_reply", "expected_reason_fragment"),
         [
@@ -449,6 +469,67 @@ class TestSuggestReplyEndpoint:
         assert second_data["source"] == "fallback_rule"
         assert second_data["fallback_used"] is True
         assert second_data["fallback_reason"] == "rate_limit_exceeded"
+
+    def test_suggest_reply_timeout_triggers_safe_fallback(
+        self,
+        client: TestClient,
+        sample_products_raw: list[dict[str, Any]],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import time
+
+        test_settings = Settings(
+            GEMINI_API_KEY="fake-test-key",
+            GEMINI_MAX_CALLS_PER_MINUTE=10,
+            GEMINI_TIMEOUT_SECONDS=0.05,
+        )
+        monkeypatch.setattr(main_module.generative_service, "settings", test_settings)
+        monkeypatch.setattr(
+            main_module.generative_service,
+            "rate_limiter",
+            SlidingWindowRateLimiter(max_calls=10, window_seconds=60.0),
+        )
+
+        def _slow_gemini(_prompt: str) -> str:
+            time.sleep(0.2)
+            return "Terlambat"
+
+        monkeypatch.setattr(main_module.generative_service, "_invoke_gemini", _slow_gemini)
+
+        response = client.post(
+            "/ai/suggest-reply",
+            json={
+                "message": "harga gula berapa?",
+                "intent": "cek_harga",
+                "products": sample_products_raw,
+                "use_generative": True,
+            },
+        )
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert data["source"] == "fallback_rule"
+        assert data["fallback_used"] is True
+        assert data["fallback_reason"] == "api_timeout"
+        assert "Rp17.500" in data["reply"]
+        assert data["disclaimer_included"] is True
+
+    @pytest.mark.parametrize("intent_label", ["sapaan", "lainnya"])
+    def test_non_catalog_fallback_has_disclaimer_included_false(
+        self,
+        client: TestClient,
+        intent_label: str,
+    ) -> None:
+        response = client.post(
+            "/ai/suggest-reply",
+            json={
+                "message": "halo" if intent_label == "sapaan" else "komplain barang pecah",
+                "intent": intent_label,
+                "use_generative": False,
+            },
+        )
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert data["disclaimer_included"] is False
 
 
 class TestChatbotRespondEndpoint:
