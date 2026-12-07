@@ -11,7 +11,9 @@
     "db:verify": "node scripts/verify-database.js",
     "test:products": "node scripts/test-product-api.js",
     "test:dashboard": "node scripts/test-dashboard-api.js",
-    "test:chatbot": "node scripts/test-chatbot-api.js"
+    "test:chatbot": "node scripts/test-chatbot-api.js",
+    "test:auth": "node scripts/test-auth-api.js",
+    "user:create": "node scripts/create-user.js"
   },
   "keywords": [],
   "type": "module",
