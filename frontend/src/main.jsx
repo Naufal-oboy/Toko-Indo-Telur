@@ -1,8 +1,10 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
+import '@fontsource-variable/plus-jakarta-sans'
 import './index.css'
 import App from './App.jsx'
 import ReceiptPage from './ReceiptPage.jsx'
+import AuthGate from './AuthGate.jsx'
 
 const path = window.location.pathname.replace(/\/$/, '')
 const isProductsPage = path === '' || path === '/produk'
@@ -17,6 +19,8 @@ if (isReceiptPage && import.meta.env.PROD && 'serviceWorker' in navigator) {
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
-    {isReceiptPage ? <ReceiptPage initialView={isProductsPage ? 'products' : 'new'} /> : <App />}
+    <AuthGate>
+      {(session) => isReceiptPage ? <ReceiptPage initialView={isProductsPage ? 'products' : 'new'} {...session} /> : <App />}
+    </AuthGate>
   </StrictMode>,
 )
