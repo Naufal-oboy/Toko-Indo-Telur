@@ -19,6 +19,25 @@
 }
 
 .nota-page a { color: inherit; text-decoration: none; }
+.nota-pagination {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px;
+  margin-top: 12px; padding: 8px 12px; border: 1px solid var(--nota-line);
+  border-radius: 12px; background: #fff; color: var(--nota-muted); font-size: 14px;
+}
+.nota-pagination-range { font-variant-numeric: tabular-nums; }
+.nota-pagination-actions, .nota-pagination-page { display: flex; align-items: center; gap: 7px; }
+.nota-pagination-actions { flex-wrap: wrap; }
+.nota-page .nota-pagination button {
+  min-height: 42px; padding: 6px 9px; border-radius: 9px; color: var(--nota-accent); font-weight: 600;
+}
+.nota-page .nota-pagination button:disabled { opacity: .45; }
+.nota-pagination-page select {
+  min-height: 42px; padding-inline: 6px; border: 1px solid var(--nota-line);
+  border-radius: 9px; background: #fff; color: var(--nota-ink); font: inherit;
+}
+@media screen and (max-width: 520px) {
+  .nota-pagination { padding-inline: 8px; }
+}
 .nota-page button, .nota-page input { font: inherit; letter-spacing: inherit; }
 .nota-page button { color: inherit; background: #fff; border: 1px solid var(--nota-line); border-radius: 12px; padding: 8px 14px; }
 .nota-page button:hover:not(:disabled) { background: #eef4f4; }
@@ -535,12 +554,15 @@
 .nota-detail-status { padding: 16px; }
 .nota-detail-status > div { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .nota-slip { margin: 7px 0 0; text-align: center; }
-.nota-slip pre {
-  position: relative; width: min(100%, 274px); margin: 0 auto; padding: 16px 11px 26px;
+.nota-slip-paper {
+  position: relative; width: min(100%, 274px); margin: 0 auto; padding: 16px 11px 22px;
   border: 1px solid var(--nota-line); background: #fff; color: #161616;
-  text-align: left; font: 13px/1.42 Consolas, monospace; letter-spacing: normal; white-space: pre-wrap; overflow-wrap: anywhere;
+  font: 13px/1.42 Consolas, monospace; letter-spacing: normal;
 }
-.nota-slip pre::after { content: ''; position: absolute; inset: auto 0 0; height: 8px; background: linear-gradient(150deg, transparent 75%, var(--nota-bg) 75%) 0 0 / 27px 8px repeat-x, linear-gradient(210deg, transparent 75%, var(--nota-bg) 75%) 0 0 / 27px 8px repeat-x; }
+.nota-slip-paper pre { margin: 0; font: inherit; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; }
+.nota-slip-paper::after { content: ''; position: absolute; inset: auto 0 0; height: 8px; background: linear-gradient(150deg, transparent 75%, var(--nota-bg) 75%) 0 0 / 27px 8px repeat-x, linear-gradient(210deg, transparent 75%, var(--nota-bg) 75%) 0 0 / 27px 8px repeat-x; }
+.nota-slip-signature { padding-top: 8px; break-inside: avoid; }
+.nota-slip-recipient { width: 80%; margin: 24mm auto 0; padding-top: 3px; border-top: 1px solid currentColor; }
 .nota-slip figcaption { margin-top: 10px; font-size: 15px; color: var(--nota-muted); }
 @media (max-width: 1050px) {
   .nota-detail-layout { grid-template-columns: 1fr; }
@@ -553,8 +575,8 @@
   body:has(.nota-slip) .nota-content { padding: 0; }
   .nota-detail-layout { display: block; }
   .nota-slip { width: 58mm; margin: 0; }
-  .nota-slip pre { width: 100%; border: 0; padding: 3mm; font-size: 8pt; }
-  .nota-slip pre::after { display: none; }
+  .nota-slip-paper { width: 100%; border: 0; padding: 3mm; font-size: 8pt; }
+  .nota-slip-paper::after { display: none; }
 }
 
 .nota-page .nota-cart-shortcut { display: none; }
