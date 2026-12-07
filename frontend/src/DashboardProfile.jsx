@@ -3,14 +3,12 @@ import { useEffect, useRef, useState } from 'react'
 const profileKey = 'indo-telur-dashboard-profile-v1'
 const profileFields = [
   ['storeName', 'Nama toko', 100],
-  ['sidebarTitle', 'Judul sidebar', 45],
-  ['sidebarSubtitle', 'Subjudul sidebar', 60],
+  ['storeAddress', 'Alamat toko', 160],
 ]
 const defaultProfile = {
   name: 'Ibu Nasikah',
-  storeName: 'Toko Indo Telur · Bontang',
-  sidebarTitle: 'Indo Telur',
-  sidebarSubtitle: 'Nota digital',
+  storeName: 'Toko Indo Telur',
+  storeAddress: 'Bontang',
   photo: '',
 }
 
@@ -20,9 +18,12 @@ export function readDashboardProfile() {
     const profile = { ...defaultProfile }
     for (const [key, , maxLength] of profileFields) {
       const value = saved?.[key]
-      if (typeof value === 'string' && (value.trim() || key === 'sidebarSubtitle')) {
+      if (typeof value === 'string' && value.trim()) {
         profile[key] = value.trim().slice(0, maxLength)
       }
+    }
+    if (!saved?.storeAddress && profile.storeName === 'Toko Indo Telur · Bontang') {
+      profile.storeName = defaultProfile.storeName
     }
     if (typeof saved?.photo === 'string' && saved.photo.startsWith('data:image/jpeg;base64,')) profile.photo = saved.photo
     return profile
@@ -96,8 +97,8 @@ export function ProfileDialog({ profile, save, close }) {
     event.preventDefault()
     const form = new FormData(event.currentTarget)
     const fields = Object.fromEntries(profileFields.map(([key]) => [key, form.get(key).trim()]))
-    if (!fields.storeName || !fields.sidebarTitle) {
-      setError('Isi nama toko dan judul sidebar.')
+    if (!fields.storeName || !fields.storeAddress) {
+      setError('Isi nama dan alamat toko.')
       return
     }
     try {
@@ -128,7 +129,7 @@ export function ProfileDialog({ profile, save, close }) {
           </div>
           {profileFields.map(([key, label, maxLength]) => (
             <label key={key}>{label}
-              <input name={key} maxLength={maxLength} defaultValue={profile[key]} required={key !== 'sidebarSubtitle'} />
+              <input name={key} maxLength={maxLength} defaultValue={profile[key]} required />
             </label>
           ))}
           {error && <p className="nota-backup-error" role="alert">{error}</p>}

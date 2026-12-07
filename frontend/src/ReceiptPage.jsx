@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import './ReceiptPage.css'
+import { Pagination, usePagination } from './Pagination.jsx'
 import { ProfileAvatar, ProfileDialog, readDashboardProfile, saveDashboardProfile } from './DashboardProfile.jsx'
 import {
   apiRequest,
@@ -171,6 +172,7 @@ function ReceiptHistory({ receipts, openReceipt, exportHistory, busy, exporting 
     (date ? receipt.date === date : receipt.date >= earliest),
   )
   const visible = matchingTime.filter((receipt) => status === 'all' || receipt.status === status)
+  const historyPage = usePagination(visible, 10, JSON.stringify([search, date, period, status]))
   const total = visible.reduce((sum, receipt) => sum + receipt.total, 0)
 
   return (
@@ -198,11 +200,11 @@ function ReceiptHistory({ receipts, openReceipt, exportHistory, busy, exporting 
         </div>
       </section>
       <p className="nota-history-summary" role="status">{visible.length} nota · total <strong>{money(total)}</strong></p>
-      <div className="nota-order-panel nota-history-table">
+      <div className="nota-order-panel nota-history-table" id="nota-history-list">
         <table aria-label="Riwayat nota">
           <thead><tr>{['Nomor', 'Pelanggan', 'Waktu', 'Total', 'Status', 'Sinkron'].map((label) => <th key={label} scope="col">{label}</th>)}</tr></thead>
           <tbody>
-            {visible.map((receipt) => {
+            {historyPage.entries.map((receipt) => {
               const dateLabel = receipt.date === today ? 'Hari ini' : receipt.date === yesterday ? 'Kemarin' : formatReceiptDate(receipt.date)
               const synced = syncStatus(receipt) === 'success'
               return (
@@ -220,6 +222,7 @@ function ReceiptHistory({ receipts, openReceipt, exportHistory, busy, exporting 
           </tbody>
         </table>
       </div>
+      <Pagination pagination={historyPage} label="riwayat nota" listId="nota-history-list" />
     </>
   )
 }
@@ -307,7 +310,7 @@ function Sidebar({ view, setView, pendingCount, profile, editProfile, signOut })
     <aside className="nota-sidebar">
       <button type="button" className="nota-brand" aria-haspopup="dialog" aria-label={'Pengaturan profil ' + profile.name} onClick={editProfile}>
         <ProfileAvatar profile={profile} />
-        <span><strong>{profile.name}</strong>{profile.sidebarTitle && <small>{profile.sidebarTitle}</small>}</span>
+        <span><strong>{profile.name}</strong><small>{profile.storeAddress}</small></span>
       </button>
       <nav id="nota-navigation" aria-label="Menu nota" ref={navRef}>
         {notch && <span className={'nota-notch' + (notch.still ? ' nota-notch-still' : '')} aria-hidden="true" style={{ '--notch-y': notch.top + 'px', '--notch-h': notch.height + 'px' }} />}
@@ -523,6 +526,7 @@ export default function ReceiptPage({ initialView = 'new', account, setAccount, 
   const matched = directory.filter(({ name, owner }) =>
     (name + ' ' + owner).toLocaleLowerCase('id-ID').includes(query.trim().toLocaleLowerCase('id-ID')),
   )
+  const customerPickerPage = usePagination(matched, 6, query.trim().toLocaleLowerCase('id-ID'))
   const pendingCount = receipts.filter((receipt) => syncStatus(receipt) !== 'success').length
   const availableItems = items.filter((item) => !item.archived)
   const activeReceipt = receipts.find((receipt) => receipt.number === receiptNumber)
@@ -532,6 +536,7 @@ export default function ReceiptPage({ initialView = 'new', account, setAccount, 
     const matchesUnit = unitFilter === 'all' || (unitFilter === 'other' ? !commonItemUnits.has(unit) : unit === unitFilter)
     return matchesUnit && item.name.toLocaleLowerCase('id-ID').includes(searchItem)
   })
+  const itemPickerPage = usePagination(visibleItems, 8, JSON.stringify([searchItem, unitFilter]))
   const selectedItems = availableItems
     .map((item) => ({ ...item, quantity: readQuantity(quantities, itemKey(item)) }))
     .filter(({ quantity }) => quantity > 0)
@@ -554,6 +559,8 @@ export default function ReceiptPage({ initialView = 'new', account, setAccount, 
       setItemQuery('')
       setUnitFilter('all')
       setSaveAs('ready')
+      customerPickerPage.setPage(1)
+      itemPickerPage.setPage(1)
     }
   }
 
@@ -562,6 +569,8 @@ export default function ReceiptPage({ initialView = 'new', account, setAccount, 
     setView('new')
     setStep(1)
     setNotice('')
+    itemPickerPage.setPage(1)
+    window.scrollTo(0, 0)
   }
 
   function showReceipt(number) {
@@ -887,9 +896,9 @@ export default function ReceiptPage({ initialView = 'new', account, setAccount, 
 
               {adding && <CustomerForm save={addCustomer} close={() => setAdding(false)} busy={busy} />}
 
-              <div className="nota-grid">
-                {matched.map((entry) => (
-                  <button type="button" className="nota-card" key={directory.indexOf(entry)} onClick={() => chooseCustomer(entry)}>
+              <div className="nota-grid" id="nota-customer-picker-list">
+                {customerPickerPage.entries.map((entry) => (
+                  <button type="button" className="nota-card" key={customerKey(entry)} onClick={() => chooseCustomer(entry)}>
                     <span className="nota-initial" aria-hidden="true">{entry.initial}</span>
                     <span className="nota-card-copy">
                       <strong>{entry.name}</strong>
@@ -900,6 +909,7 @@ export default function ReceiptPage({ initialView = 'new', account, setAccount, 
                   </button>
                 ))}
               </div>
+              <Pagination pagination={customerPickerPage} label="pemilihan pelanggan" listId="nota-customer-picker-list" />
               {matched.length === 0 && <p className="nota-message">Pelanggan tidak ditemukan.</p>}
               {view === 'new' && <p className="nota-repeat">Mau mengulang pesanan lama? <button onClick={() => openView('customers')}>Buka daftar pelanggan</button></p>}
             </>
@@ -919,9 +929,10 @@ export default function ReceiptPage({ initialView = 'new', account, setAccount, 
                     <button key={value} aria-pressed={unitFilter === value} onClick={() => setUnitFilter(value)}>{label}</button>
                   ))}
                 </div>
-                <div className="nota-item-grid">
-                  {visibleItems.map((item) => <ItemCard key={itemKey(item)} item={item} quantity={readQuantity(quantities, itemKey(item))} setQuantity={(quantity) => changeQuantity(itemKey(item), quantity)} />)}
+                <div className="nota-item-grid" id="nota-item-picker-list">
+                  {itemPickerPage.entries.map((item) => <ItemCard key={itemKey(item)} item={item} quantity={readQuantity(quantities, itemKey(item))} setQuantity={(quantity) => changeQuantity(itemKey(item), quantity)} />)}
                 </div>
+                <Pagination pagination={itemPickerPage} label="pemilihan barang" listId="nota-item-picker-list" />
                 {!visibleItems.length && <p className="nota-muted">Barang tidak ditemukan.</p>}
               </div>
               {selectedItems.length > 0 && <a className="nota-cart-shortcut" href="#nota-cart">Keranjang · {money(total)} <Icon name="arrow" /></a>}
@@ -968,7 +979,7 @@ export default function ReceiptPage({ initialView = 'new', account, setAccount, 
           {view === 'history' && <>
             <div hidden={Boolean(activeReceipt)}><ReceiptHistory receipts={receipts} openReceipt={openHistoryReceipt}
               exportHistory={exportHistory} busy={busy} exporting={activeOperation === 'csv'} /></div>
-            {activeReceipt && <ReceiptDetail key={activeReceipt.number} receipt={activeReceipt} items={items}
+            {activeReceipt && <ReceiptDetail key={activeReceipt.number} receipt={activeReceipt} items={items} profile={profile}
               back={() => { setReceiptNumber(null); window.scrollTo(0, 0) }} updateStatus={updateReceiptStatus} busy={busy} notify={notify} />}
           </>}
           {view === 'customers' && <CustomersView customers={directory} receipts={receipts} items={items}
@@ -1346,6 +1357,7 @@ function SyncView({ receipts, lastSync, sync, discard, review, busy, syncing }) 
   for (const receipt of receipts) counts[syncStatus(receipt)]++
   const hasQueue = counts.pending + counts.failed > 0
   const visible = receipts.filter((receipt) => filter === 'all' || syncStatus(receipt) === filter)
+  const syncPage = usePagination(visible, 10, filter)
   const today = historyDate()
   const yesterday = historyDate(1)
 
@@ -1370,8 +1382,8 @@ function SyncView({ receipts, lastSync, sync, discard, review, busy, syncing }) 
       <div className="nota-categories nota-sync-filters" role="group" aria-label="Filter sinkronisasi">
         {Object.entries({ all: ['Semua'], ...syncStatuses }).map(([key, [label]]) => <button key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>{label}</button>)}
       </div>
-      <ul className="nota-order-panel nota-sync-list">
-        {visible.map((receipt) => {
+      <ul className="nota-order-panel nota-sync-list" id="nota-sync-list">
+        {syncPage.entries.map((receipt) => {
           const status = syncStatus(receipt)
           const [label, icon] = syncStatuses[status]
           const day = receipt.date === today ? 'Hari ini' : receipt.date === yesterday ? 'Kemarin' : formatReceiptDate(receipt.date)
@@ -1389,6 +1401,7 @@ function SyncView({ receipts, lastSync, sync, discard, review, busy, syncing }) 
         })}
         {!visible.length && <li>Tidak ada nota untuk status ini.</li>}
       </ul>
+      <Pagination pagination={syncPage} label="daftar sinkron" listId="nota-sync-list" />
     </div>
   )
 }
@@ -1640,6 +1653,7 @@ function ProductsView({ items, customUnits, addUnit, save, archive, busy, saving
   const lowStockCount = items.filter((item) => item.stock <= 5).length
   const search = query.trim().toLocaleLowerCase('id-ID')
   const visible = items.filter((item) => item.name.toLocaleLowerCase('id-ID').includes(search) && (!lowOnly || item.stock <= 5))
+  const productsPage = usePagination(visible, 10, JSON.stringify([search, lowOnly]))
 
   function openEditor(item) {
     setEditor(item)
@@ -1670,7 +1684,7 @@ function ProductsView({ items, customUnits, addUnit, save, archive, busy, saving
           <button aria-pressed={lowOnly} onClick={() => setLowOnly(true)}>Stok menipis ({lowStockCount})</button>
         </div>
       </div>
-      <div className="nota-order-panel nota-history-table nota-products-table">
+      <div className="nota-order-panel nota-history-table nota-products-table" id="nota-products-list">
         <table aria-label="Produk dan stok">
           <thead><tr>
             <th scope="col">Produk</th><th scope="col">Satuan</th>
@@ -1679,7 +1693,7 @@ function ProductsView({ items, customUnits, addUnit, save, archive, busy, saving
             <th scope="col" aria-label="Aksi" />
           </tr></thead>
           <tbody>
-            {visible.map((item) => (
+            {productsPage.entries.map((item) => (
               <tr key={itemKey(item)}>
                 <th scope="row"><span className="nota-product-name"><ItemIcon item={item} />{item.name}</span></th>
                 <td>{item.unit}</td>
@@ -1699,6 +1713,7 @@ function ProductsView({ items, customUnits, addUnit, save, archive, busy, saving
           </tbody>
         </table>
       </div>
+      <Pagination pagination={productsPage} label="daftar produk" listId="nota-products-list" />
     </div>
   )
 }
@@ -1736,9 +1751,11 @@ function CustomersView({ customers, receipts, items, add, repeat }) {
   const [selected, setSelected] = useState(null)
   const search = query.trim().toLocaleLowerCase('id-ID')
   const visible = customers.filter((entry) => (entry.name + ' ' + entry.owner).toLocaleLowerCase('id-ID').includes(search))
-  const active = visible.find((entry) => customerKey(entry) === selected) ?? visible[0]
+  const customersPage = usePagination(visible, 6, search)
+  const active = customersPage.entries.find((entry) => customerKey(entry) === selected) ?? customersPage.entries[0]
   const ordersFor = (entry) => receipts.filter((receipt) => customerKey(receipt.customer) === customerKey(entry))
   const orders = active ? ordersFor(active) : []
+  const ordersPage = usePagination(orders, 5, active ? customerKey(active) : '')
   const latest = orders.find((receipt) => items.some((item) => !item.archived && readQuantity(receipt.quantities, itemKey(item)) > 0))
 
   return (
@@ -1748,15 +1765,16 @@ function CustomersView({ customers, receipts, items, add, repeat }) {
         <button className="nota-export" onClick={add}><Icon name="person" /> Tambah pelanggan</button>
       </div>
       <div className="nota-customer-layout">
-        <div className="nota-customer-list">
+        <div className="nota-customer-list" id="nota-customers-list">
           <input type="search" aria-label="Cari toko atau pemilik" placeholder="Cari toko atau pemilik" value={query} onChange={(event) => setQuery(event.target.value)} />
-          {visible.map((entry) => (
+          {customersPage.entries.map((entry) => (
             <button key={customerKey(entry)} aria-pressed={entry === active} onClick={() => setSelected(customerKey(entry))}>
               <span className="nota-initial">{entry.initial}</span>
               <span><strong>{entry.name}</strong><span className="nota-muted">{[entry.owner, ordersFor(entry).length + ' nota'].filter(Boolean).join(' · ')}</span></span>
             </button>
           ))}
           {!visible.length && <p className="nota-muted">Pelanggan tidak ditemukan.</p>}
+          <Pagination pagination={customersPage} label="daftar pelanggan" listId="nota-customers-list" />
         </div>
         {active && <div className="nota-customer-detail">
           <section className="nota-order-panel nota-customer-profile">
@@ -1766,8 +1784,8 @@ function CustomersView({ customers, receipts, items, add, repeat }) {
             <dl><div><dt>Jumlah nota</dt><dd>{orders.length}</dd></div><div><dt>Total belanja</dt><dd>{money(orders.reduce((total, receipt) => total + receipt.total, 0))}</dd></div></dl>
             <button className="nota-primary nota-export" disabled={!latest} onClick={() => repeat(active, latest)}><Icon name="history" /> Ulang pesanan terakhir</button>
           </section>
-          <h2>Riwayat pesanan</h2>
-          {orders.map((receipt) => {
+          <h2 id="nota-customer-orders-list">Riwayat pesanan</h2>
+          {ordersPage.entries.map((receipt) => {
             const canRepeat = items.some((item) => !item.archived && readQuantity(receipt.quantities, itemKey(item)) > 0)
             const lines = receipt.lines
             const date = receipt.date === historyDate() ? 'Hari ini' : receipt.date === historyDate(1) ? 'Kemarin' : formatReceiptDate(receipt.date)
@@ -1779,21 +1797,33 @@ function CustomersView({ customers, receipts, items, add, repeat }) {
             </article>
           })}
           {!orders.length && <p className="nota-muted">Belum ada pesanan.</p>}
+          <Pagination pagination={ordersPage} label="pesanan pelanggan" listId="nota-customer-orders-list" />
         </div>}
       </div>
     </>
   )
 }
 
-function receiptText(receipt, lines) {
+function receiptText(receipt, lines, { storeName, storeAddress }) {
   const width = 32
   const rule = '='.repeat(width)
   const divider = '-'.repeat(width)
   const center = (text) => ' '.repeat(Math.max(0, Math.floor((width - text.length) / 2))) + text
+  function centerHeading(text) {
+    let remaining = text.trim().replace(/\s+/g, ' ')
+    const heading = []
+    while (remaining.length > width) {
+      const end = remaining.lastIndexOf(' ', width)
+      const splitAt = end > 0 ? end : width
+      heading.push(center(remaining.slice(0, splitAt)))
+      remaining = remaining.slice(splitAt).trimStart()
+    }
+    return [...heading, center(remaining)]
+  }
   const pair = (left, right) => left + ' '.repeat(Math.max(1, width - left.length - right.length)) + right
   const date = receipt.date.split('-').reverse().join('/')
   return [
-    center('TOKO INDO TELUR'), center('Grosir sembako - Bontang'),
+    ...centerHeading(storeName), ...centerHeading(storeAddress),
     rule, 'No    : ' + receipt.number, 'Tgl   : ' + date + ' ' + receipt.time,
     'Untuk : ' + receipt.customer.name, divider,
     ...lines.flatMap(({ name, unit, quantity, price, subtotal: savedSubtotal }) => [
@@ -1802,16 +1832,16 @@ function receiptText(receipt, lines) {
         : pair('  ' + quantity + ' ' + unit + ' x ' + thousands.format(price), thousands.format(savedSubtotal ?? subtotal({ price, quantity }))),
     ]),
     ...(lines.length ? [divider, lines.length + ' jenis barang'] : ['Rincian barang tidak tersedia', divider]),
-    pair('TOTAL', money(receipt.total)), rule, center('Terima kasih'), center('Barang sudah diperiksa'),
+    pair('TOTAL', money(receipt.total)), rule,
   ].join('\n')
 }
 
-function ReceiptDetail({ receipt, items, back, updateStatus, busy, notify }) {
+function ReceiptDetail({ receipt, items, profile, back, updateStatus, busy, notify }) {
   const lines = receipt.lines ?? items.flatMap((item) => {
     const quantity = readQuantity(receipt.quantities, itemKey(item))
     return quantity ? [{ name: item.name, unit: item.unit, quantity }] : []
   })
-  const text = receiptText(receipt, lines)
+  const text = receiptText(receipt, lines, profile)
   const status = syncStatus(receipt)
   const draft = receipt.status === 'draft'
   const date = formatReceiptDate(receipt.date)
@@ -1872,8 +1902,14 @@ function ReceiptDetail({ receipt, items, back, updateStatus, busy, notify }) {
         <button className="nota-text-button" onClick={back}><Icon name="back" /> Kembali ke riwayat</button>
       </div>
       <figure className="nota-slip">
-        <pre>{text}</pre>
-        <figcaption>Pratinjau kertas 58 mm · 32 huruf per baris</figcaption>
+        <div className="nota-slip-paper">
+          <pre>{text}</pre>
+          <div className="nota-slip-signature">
+            <p>Tanda tangan / stempel penerima</p>
+            <p className="nota-slip-recipient"></p>
+          </div>
+        </div>
+        <figcaption>Pratinjau Nota</figcaption>
       </figure>
     </div>
   )
