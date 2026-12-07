@@ -1,6 +1,5 @@
 const queueKey = 'indo-telur-receipt-queue-v1'
 export const unauthorizedEvent = 'indo-telur:unauthorized'
-const defaultSyncLock = { activePromise: null }
 
 export function dashboardRequest(path = '', method = 'GET', body, signal) {
   return apiRequest('/api/dashboard' + path, method, body, signal)
@@ -31,112 +30,19 @@ export async function apiRequest(url, method = 'GET', body, signal) {
   return content.data
 }
 
-export function readReceiptQueue(storage = localStorage) {
+export function readReceiptQueue() {
   try {
-    const entries = JSON.parse(storage.getItem(queueKey) || '[]')
+    const entries = JSON.parse(localStorage.getItem(queueKey) || '[]')
     return Array.isArray(entries) ? entries : []
   } catch {
     return []
   }
 }
 
-export function saveReceiptQueue(entries, storage = localStorage) {
+export function saveReceiptQueue(entries) {
   try {
-    storage.setItem(queueKey, JSON.stringify(entries))
+    localStorage.setItem(queueKey, JSON.stringify(entries))
   } catch {
     throw new Error('Penyimpanan browser tidak tersedia untuk antrean nota.')
-  }
-}
-
-export function upsertReceiptQueueEntry(entries, entry) {
-  const clientId = entry?.payload?.clientId
-  if (!clientId) return [...entries, entry]
-  const index = entries.findIndex((queued) => queued?.payload?.clientId === clientId)
-  if (index === -1) return [...entries, entry]
-  return entries.map((queued, idx) => (idx === index ? entry : queued))
-}
-
-export function removeReceiptQueueEntry(entries, clientId) {
-  return entries.filter((queued) => queued?.payload?.clientId !== clientId)
-}
-
-export async function syncQueuedReceipts({
-  readQueue = readReceiptQueue,
-  writeQueue = saveReceiptQueue,
-  sendReceipt = (payload, signal) => dashboardRequest('/receipts', 'POST', payload, signal),
-  includeFailed = true,
-  timeoutMs = 10000,
-  lock = defaultSyncLock,
-  onQueueChange,
-} = {}) {
-  if (lock.activePromise) {
-    return lock.activePromise
-  }
-
-  const run = (async () => {
-    const initialQueue = readQueue()
-    const candidates = initialQueue.filter(
-      (entry) => entry?.payload?.clientId && (includeFailed || !entry?.receipt?.failed),
-    )
-
-    let syncedCount = 0
-    let stoppedOffline = false
-
-    for (const entry of candidates) {
-      const clientId = entry.payload.clientId
-      try {
-        const signal = typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined
-        await sendReceipt(entry.payload, signal)
-        syncedCount += 1
-        const nextQueue = removeReceiptQueueEntry(readQueue(), clientId)
-        writeQueue(nextQueue)
-        onQueueChange?.(nextQueue)
-      } catch (error) {
-        // An expired session is not the receipt's fault: keep it pending so it syncs after signing in again.
-        const isOffline = Boolean(error?.offline) || error?.status === 401
-        const nextQueue = readQueue().map((queued) =>
-          queued?.payload?.clientId === clientId
-            ? {
-                ...queued,
-                receipt: {
-                  ...queued.receipt,
-                  pending: true,
-                  local: true,
-                  failed: !isOffline,
-                  syncError: error?.message || 'Sinkronisasi gagal.',
-                },
-              }
-            : queued,
-        )
-        writeQueue(nextQueue)
-        onQueueChange?.(nextQueue)
-        if (isOffline) {
-          stoppedOffline = true
-          break
-        }
-      }
-    }
-
-    const remaining = readQueue()
-    const failedCount = remaining.filter((entry) => entry?.receipt?.failed).length
-    const pendingCount = remaining.length - failedCount
-
-    return {
-      totalAttempted: candidates.length,
-      syncedCount,
-      failedCount,
-      pendingCount,
-      remaining,
-      stoppedOffline,
-    }
-  })()
-
-  lock.activePromise = run
-  try {
-    return await run
-  } finally {
-    if (lock.activePromise === run) {
-      lock.activePromise = null
-    }
   }
 }

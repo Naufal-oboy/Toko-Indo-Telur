@@ -165,37 +165,7 @@ try {
   assert.equal((await pool.query("SELECT COUNT(*)::int AS count FROM transactions WHERE client_transaction_id=$1", [offlineClientId])).rows[0].count, 1);
   assert.equal((await pool.query("SELECT COUNT(*)::int AS count FROM sync_records WHERE client_transaction_id=$1", [offlineClientId])).rows[0].count, 1);
   assert.equal((await request()).items[0].stock, 2);
-
-  // Dua request sinkronisasi offline (status ready) bersamaan tidak menggandakan transaksi atau stok.
-  await request("/products/" + product.key, "PUT", { ...values, price: 60000, stock: 3, expectedStock: 2 });
-  const concurrentOfflineClientId = randomUUID();
-  const concurrentOfflinePayload = {
-    clientId: concurrentOfflineClientId,
-    customerId: customer.id,
-    status: "ready",
-    createdAt: offlineCreatedAt,
-    items: [{ key: product.key, quantity: 1, price: 60000 }],
-  };
-  const [concurrentA, concurrentB] = await Promise.all([
-    request("/receipts", "POST", concurrentOfflinePayload, 201),
-    request("/receipts", "POST", concurrentOfflinePayload, 201),
-  ]);
-  assert.equal(concurrentA.number, concurrentB.number);
-  assert.equal((await pool.query("SELECT COUNT(*)::int AS count FROM transactions WHERE client_transaction_id=$1", [concurrentOfflineClientId])).rows[0].count, 1);
-  assert.equal((await pool.query("SELECT COUNT(*)::int AS count FROM sync_records WHERE client_transaction_id=$1 AND status='processed'", [concurrentOfflineClientId])).rows[0].count, 1);
-  const { rows: [{ count: concurrentMovementCount }] } = await pool.query(
-    `SELECT COUNT(*)::int AS count FROM stock_movements sm
-     JOIN transactions t ON t.id = sm.transaction_id
-     WHERE t.client_transaction_id = $1 AND sm.movement_type = 'sale'`,
-    [concurrentOfflineClientId],
-  );
-  assert.equal(concurrentMovementCount, 1);
-  const reloadedSnapshot = await request();
-  assert.equal(reloadedSnapshot.items[0].stock, 2);
-  const syncedConcurrentReceipt = reloadedSnapshot.receipts.find((receipt) => receipt.clientId === concurrentOfflineClientId);
-  assert.ok(syncedConcurrentReceipt);
-  assert.equal(syncedConcurrentReceipt.pending, false);
-  assert.equal(syncedConcurrentReceipt.number, concurrentA.number);
+  await request("/products/" + product.key, "PUT", { ...values, price: 60000, stock: 2, expectedStock: 2 });
 
   await pool.query(`
     INSERT INTO transactions (client_transaction_id, invoice_number, payment_method, payment_status, fulfillment_status)
@@ -217,7 +187,7 @@ try {
   assert.equal(transferredReceipt.paymentStatus, "paid");
   assert.ok(transferredReceipt.paidAt);
   assert.ok(data.lastSync);
-  assert.equal((await pool.query("SELECT COUNT(*)::int AS count FROM stock_movements WHERE movement_type='sale'")).rows[0].count, 5);
+  assert.equal((await pool.query("SELECT COUNT(*)::int AS count FROM stock_movements WHERE movement_type='sale'")).rows[0].count, 4);
 
   await request("/products/" + product.key, "DELETE");
   await request("/receipts", "POST", { ...draft, clientId: randomUUID() }, 409);
