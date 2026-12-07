@@ -4,7 +4,7 @@
 
 Sistem Nota Digital & Chatbot Toko Indo Telur adalah aplikasi kasir berbasis web dan layanan AI untuk membantu usaha grosir sembako Toko Indo Telur di Kota Bontang membuat nota lebih cepat, mengelola produk dan pelanggan, mencatat pergerakan stok, serta memberikan respons awal terhadap pesan pelanggan via simulator chatbot.
 
-**Dokumentasi:** [Product Requirements Document (PRD)](./PRD.md) · [Database Schema](./docs/database-schema.md) · [Chatbot Integration](./docs/chatbot-integration.md) · [AI Service README](./ai-service/README.md) · [Data Science README](./data-science/README.md)
+**Dokumentasi:** [Product Requirements Document (PRD)](./PRD.md) · [Database Schema](./docs/database-schema.md) · [Chatbot Integration](./docs/chatbot-integration.md) · [AI Testing Log & Demo Checklist](./docs/testing-log-ai.md) · [AI Service README](./ai-service/README.md) · [Data Science README](./data-science/README.md)
 
 > **Catatan Status & Batasan Verifikasi:**
 > - Proyek ini adalah implementasi MVP untuk demonstrasi dan validasi, **belum untuk lingkungan produksi**. **AI Service** sudah dideploy publik di Hugging Face Spaces (`https://winsencoded-toko-indo-telur-ai.hf.space`), sedangkan **Frontend & Backend Express masih berjalan lokal dan belum memiliki URL deployment publik**.
@@ -69,7 +69,8 @@ Sistem Nota Digital & Chatbot Toko Indo Telur adalah aplikasi kasir berbasis web
 │   └── README.md           # Dokumentasi data science
 ├── docs/                   # Dokumentasi teknis pendukung
 │   ├── chatbot-integration.md # Kontrak integrasi Express <-> AI Service & webhook WhatsApp
-│   └── database-schema.md  # Dokumentasi skema database, ERD, dan aturan audit stok
+│   ├── database-schema.md  # Dokumentasi skema database, ERD, dan aturan audit stok
+│   └── testing-log-ai.md   # Catatan pengujian aktual TC-07 s.d. TC-10 & checklist demo UMKM
 ├── frontend/               # Aplikasi web React + Vite
 │   ├── src/                # Komponen kasir (ReceiptPage.jsx, App.jsx, dashboardApi.js)
 │   ├── package.json        # Dependensi React 19 & Oxlint
@@ -192,6 +193,7 @@ Dokumen saat ini:
 
 - [`README.md`](./README.md) — pengantar proyek, fitur, dan rencana implementasi.
 - [`PRD.md`](./PRD.md) — requirement, alur, aturan bisnis, acceptance criteria, arsitektur, dan pengujian.
+- [`docs/testing-log-ai.md`](./docs/testing-log-ai.md) — tabel hasil pengujian aktual `TC-07` s.d. `TC-10` sesuai format Project Plan serta checklist demo chatbot UMKM (Ibu Nasikah).
 
 ## Panduan Menjalankan Layanan Lokal
 
@@ -299,7 +301,7 @@ Pengujian yang sudah dapat dijalankan dan diverifikasi di repository ini:
    cd ai-service
    pytest -v
    ```
-   *Menguji seluruh endpoint (`/ai/health`, `/ai/predict-intent`, `/ai/suggest-reply`, `/ai/chatbot/respond`), normalisasi teks, factuality guard Gemini, simulasi fallback, dan product matcher.*
+   *Terverifikasi **93/93 test lulus** (7 Desember 2026) mencakup seluruh endpoint (`/ai/health`, `/ai/predict-intent`, `/ai/suggest-reply`, `/ai/chatbot/respond`), normalisasi teks & pencegahan data leakage, factuality guard Gemini (termasuk handoff manual `lainnya`), simulasi fallback & timeout (`api_timeout`), proteksi `X-API-Key`, read-only client (`BR-08`), dan product matcher.*
 
 7. **Evaluasi Baseline Intent Data Science (`data-science/`):**
    ```powershell
@@ -360,11 +362,18 @@ Pengujian yang sudah dapat dijalankan dan diverifikasi di repository ini:
 ## Status Dataset & Model AI
 
 1. **Model Aktif AI Service (`ai-service/artifacts/evaluation_report.json`) — Retrained dengan Dataset Handoff Data Science:**
-   - Dilatih dari `data-science/data/dataset_intent_dummy.csv`: **250 baris mentah** menghasilkan **238 baris unik** setelah normalisasi teks & deduplikasi (`0` konflik label), lalu dibagi stratified **80/20** (`random_state = 42`) menjadi **190 sampel latih** dan **48 sampel uji**.
-   - Perbandingan 3 kandidat pipeline pada test set identik (48 sampel):
-     - **`tfidf_linear_svc` (Terpilih):** Test Accuracy **`0.9583`**, Test Macro-F1 **`0.9599`** (5-Fold CV train: Accuracy `0.9211 ± 0.0471`, Macro-F1 `0.9203 ± 0.0477`, latensi rata-rata `7.2205 ms/pesan`).
-     - `tfidf_logreg`: Test Accuracy `0.9375`, Test Macro-F1 `0.9366` (CV Macro-F1 `0.9103 ± 0.0460`).
-     - `tfidf_multinomial_nb`: Test Accuracy `0.8542`, Test Macro-F1 `0.8526` (CV Macro-F1 `0.8403 ± 0.0421`).
+   - Dilatih dari `data-science/data/dataset_intent_dummy.csv`: **250 baris mentah** menghasilkan **238 baris unik** setelah normalisasi teks & deduplikasi (`0` konflik label, **0 PII pelanggan**), lalu dibagi stratified **80/20** (`random_state = 42`) menjadi **190 sampel latih** dan **48 sampel uji** tanpa *data leakage*.
+   - Perbandingan 3 kandidat pipeline pada test set dan metrik identik (48 sampel uji):
+
+| Model | Konfigurasi Pipeline | Accuracy (Test) | Macro-F1 (Test) | 5-Fold CV Accuracy (Train) | 5-Fold CV Macro-F1 (Train) | Latensi (ms/pesan) | Status |
+| --- | --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`tfidf_linear_svc`** | `FeatureUnion(TF-IDF word 1-2 + char_wb 3-5) + CalibratedClassifierCV(LinearSVC, cv=3)` | **0.9583** | **0.9599** | `0.9211 ± 0.0471` | `0.9203 ± 0.0477` | `7.2205` | **Terpilih** |
+| `tfidf_logreg` | `FeatureUnion(TF-IDF word 1-2 + char_wb 3-5) + LogisticRegression(max_iter=1000)` | `0.9375` | `0.9366` | `0.9105 ± 0.0459` | `0.9103 ± 0.0460` | `3.1445` | Pembanding |
+| `tfidf_multinomial_nb` | `TfidfVectorizer(word 1-2) + MultinomialNB()` | `0.8542` | `0.8526` | `0.8474 ± 0.0421` | `0.8403 ± 0.0421` | `1.2887` | Baseline |
+
+   - **Preprocessing & Retrain (`AI-01`, `DS-04`):** Seluruh teks diproses identik oleh `normalize_text()` (`ai-service/src/preprocessing.py`: *casefolding*, normalisasi apostrof/tanda baca, pangkas huruf berulang, kamus typo/slang sembako seperti `telor` → `telur` & `gulaa` → `gula`, deduplikasi sebelum split). Retrain ulang: `python src/train_evaluate.py --dataset ../data-science/data/dataset_intent_dummy.csv` dari folder `ai-service/`.
+   - **Generative AI Proprietary & Guardrails (`AI-02`):** **Google Gemini API** (`google-genai`, default `gemini-3.5-flash-lite`) di sisi server dengan timeout (`15s`), rate cap (`30 req/menit`), *factuality guard* pasca-generasi (anti halusinasi harga/mutasi stok, wajib disclaimer `perkiraan`, wajib handoff manual pemilik pada `lainnya`), serta *fallback* aturan deterministik bila API gagal/lambat/kuota habis.
+   - **Referensi Evaluasi & Pengujian (`AI-03`):** Tabel metrik per kelas tersedia di [`ai-service/README.md`](./ai-service/README.md), *confusion matrix* & laporan lengkap tersimpan di [`ai-service/artifacts/evaluation_report.json`](./ai-service/artifacts/evaluation_report.json), dan tabel hasil pengujian aktual `TC-07` s.d. `TC-10` beserta checklist demo UMKM tersedia di [`docs/testing-log-ai.md`](./docs/testing-log-ai.md).
    - Dataset dummy internal Pekan 1 (`ai-service/data/intent_dataset_dummy.csv`, **202 baris mentah** / **200 unik**) tetap disimpan sebagai data uji lokal tambahan.
 2. **Evaluasi Baseline Standalone Data Science (`data-science/evaluasi_intent.py`):**
    - Mengevaluasi **250 baris** `data-science/data/dataset_intent_dummy.csv` (split 80/20 menjadi 200 latih / 50 uji) dengan baseline TF-IDF + Naive Bayes, memperoleh Accuracy **`0.86`** dan Macro-F1 **`0.86`**.
