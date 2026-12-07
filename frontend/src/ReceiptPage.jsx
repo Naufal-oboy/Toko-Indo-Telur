@@ -2,14 +2,7 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import './ReceiptPage.css'
 import { ProfileAvatar, ProfileDialog, readDashboardProfile, saveDashboardProfile } from './DashboardProfile.jsx'
-import {
-  dashboardRequest,
-  readReceiptQueue,
-  removeReceiptQueueEntry,
-  saveReceiptQueue,
-  syncQueuedReceipts,
-  upsertReceiptQueueEntry,
-} from './dashboardApi.js'
+import { dashboardRequest, readReceiptQueue, saveReceiptQueue } from './dashboardApi.js'
 import { readOfflineCatalog, saveOfflineCatalog } from './offlineCatalog.js'
 
 
@@ -344,28 +337,6 @@ export default function ReceiptPage({ initialView = 'new' }) {
     notify('success', 'Pengaturan profil disimpan.')
   }
 
-  function updateQueue(entries) {
-    saveReceiptQueue(entries)
-    queueRef.current = entries
-    setQueue(entries)
-  }
-
-  async function mutate(action, failureMessage, operation = 'update') {
-    if (inProgress.current) return false
-    inProgress.current = true
-    setActiveOperation(operation)
-    try {
-      await action()
-      return true
-    } catch (error) {
-      notify('error', failureMessage, error.message)
-      return false
-    } finally {
-      inProgress.current = false
-      setActiveOperation(null)
-    }
-  }
-
   async function applySnapshot(data) {
     const capturedAt = new Date().toISOString()
     catalogLoaded.current = true
@@ -414,44 +385,12 @@ export default function ReceiptPage({ initialView = 'new' }) {
     }
   }
 
-  async function syncQueueEntries({ includeFailed = true, automatic = false } = {}) {
-    const hasPending = queueRef.current.some((entry) => includeFailed || !entry?.receipt?.failed)
-    if (!hasPending) return
-    await mutate(async () => {
-      const result = await syncQueuedReceipts({
-        readQueue: () => queueRef.current,
-        writeQueue: updateQueue,
-        includeFailed,
-      })
-      if (result.totalAttempted === 0) return
-      await refresh()
-      if (!result.failedCount && !result.pendingCount) {
-        if (result.syncedCount > 0) {
-          notify('success', 'Sinkronisasi berhasil.', result.syncedCount + ' nota terkirim ke server.')
-        }
-      } else if (!automatic || result.syncedCount > 0 || result.failedCount > 0) {
-        notify(
-          result.syncedCount || result.pendingCount ? 'warning' : 'error',
-          'Sinkronisasi belum selesai.',
-          result.syncedCount + ' berhasil, ' + result.pendingCount + ' menunggu, ' + result.failedCount + ' gagal.',
-        )
-      }
-    }, 'Sinkronisasi gagal.', 'sync')
-  }
-
-  async function refreshAndSync(signal) {
-    const data = await refresh(signal)
-    if (!signal?.aborted && data && queueRef.current.some((entry) => !entry?.receipt?.failed)) {
-      await syncQueueEntries({ includeFailed: false, automatic: true })
-    }
-  }
-
   useEffect(() => {
     const controller = new AbortController()
-    void refreshAndSync(controller.signal)
+    refresh(controller.signal)
     function online() {
       setIsOnline(true)
-      void refreshAndSync(controller.signal)
+      refresh(controller.signal)
     }
     function offline() {
       setIsOnline(false)
@@ -464,6 +403,28 @@ export default function ReceiptPage({ initialView = 'new' }) {
       window.removeEventListener('offline', offline)
     }
   }, [])
+
+  function updateQueue(entries) {
+    saveReceiptQueue(entries)
+    queueRef.current = entries
+    setQueue(entries)
+  }
+
+  async function mutate(action, failureMessage, operation = 'update') {
+    if (inProgress.current) return false
+    inProgress.current = true
+    setActiveOperation(operation)
+    try {
+      await action()
+      return true
+    } catch (error) {
+      notify('error', failureMessage, error.message)
+      return false
+    } finally {
+      inProgress.current = false
+      setActiveOperation(null)
+    }
+  }
 
   const receipts = [
     ...queue.filter(({ payload }) => !savedReceipts.some((receipt) => receipt.clientId === payload.clientId)).map(({ receipt }) => receipt),
@@ -644,28 +605,19 @@ export default function ReceiptPage({ initialView = 'new' }) {
       const receipt = {
         number: reviewingQueued?.receipt.number ?? 'Lokal-' + clientId.slice(0, 8),
         date: reviewingQueued?.receipt.date ?? historyDate(), time: reviewingQueued?.receipt.time ?? formatTime(now),
-        customer, total, status: saveAs, quantities, lines, pending: true, local: true, failed: false,
+        customer, total, status: saveAs, quantities, lines, pending: true, local: true,
       }
       const entry = { payload, receipt }
-      updateQueue(upsertReceiptQueueEntry(queueRef.current, entry))
-      if (!navigator.onLine) {
-        setLoadError('Server tidak dapat dijangkau.')
-        openView('new')
-        notify('warning', 'Nota tersimpan di antrean perangkat.', 'Buka menu Sinkron saat koneksi kembali.')
-        return
-      }
+      updateQueue(reviewingQueued
+        ? queue.map((queued) => queued.payload.clientId === clientId ? entry : queued)
+        : [...queue, entry])
       let saved
       try {
         saved = await dashboardRequest('/receipts', 'POST', payload, AbortSignal.timeout(10000))
       } catch (error) {
         if (!error.offline) {
-          const nextQueue = reviewingQueued
-            ? upsertReceiptQueueEntry(queueRef.current, {
-                payload,
-                receipt: { ...receipt, failed: true, syncError: error.message },
-              })
-            : removeReceiptQueueEntry(queueRef.current, clientId)
-          updateQueue(nextQueue)
+          const others = queueRef.current.filter(({ payload }) => payload.clientId !== clientId)
+          updateQueue(reviewingQueued ? [...others, { payload, receipt: { ...receipt, failed: true, syncError: error.message } }] : others)
           await refresh()
           throw error
         }
@@ -674,7 +626,6 @@ export default function ReceiptPage({ initialView = 'new' }) {
         notify('warning', 'Nota tersimpan di antrean perangkat.', 'Buka menu Sinkron saat koneksi kembali.')
         return
       }
-      updateQueue(removeReceiptQueueEntry(queueRef.current, clientId))
       const updated = await refresh()
       if (saveAs === 'ready' && updated) {
         openView('history')
@@ -720,20 +671,44 @@ export default function ReceiptPage({ initialView = 'new' }) {
 
   async function restoreBackup(data) {
     return mutate(async () => {
-      if (queueRef.current.length) throw new Error('Selesaikan antrean sinkron sebelum memulihkan backup.')
+      if (queue.length) throw new Error('Selesaikan antrean sinkron sebelum memulihkan backup.')
       await applySnapshot(await dashboardRequest('/restore', 'POST', data))
       notify('success', 'Data berhasil dipulihkan.')
     }, 'Pemulihan backup gagal.')
   }
 
   async function syncReceipts() {
-    await syncQueueEntries({ includeFailed: true, automatic: false })
+    await mutate(async () => {
+      const remaining = []
+      for (const [index, entry] of queue.entries()) {
+        try {
+          await dashboardRequest('/receipts', 'POST', entry.payload, AbortSignal.timeout(10000))
+        } catch (error) {
+          remaining.push({ ...entry, receipt: { ...entry.receipt, failed: !error.offline, syncError: error.message } })
+          if (error.offline) {
+            remaining.push(...queue.slice(index + 1))
+            break
+          }
+        }
+      }
+      updateQueue(remaining)
+      await refresh()
+      const failed = queueRef.current.filter(({ receipt }) => receipt.failed).length
+      const pending = queueRef.current.length - failed
+      const synced = queue.length - failed - pending
+      if (!failed && !pending) {
+        notify('success', 'Sinkronisasi berhasil.', synced + ' nota terkirim ke server.')
+      } else {
+        notify(synced || pending ? 'warning' : 'error', 'Sinkronisasi belum selesai.',
+          synced + ' berhasil, ' + pending + ' menunggu, ' + failed + ' gagal.')
+      }
+    }, 'Sinkronisasi gagal.', 'sync')
   }
 
   function discardReceipt(number) {
     if (!window.confirm('Hapus nota ini dari antrean perangkat?')) return
     return mutate(() => {
-      updateQueue(queueRef.current.filter(({ receipt }) => receipt.number !== number))
+      updateQueue(queue.filter(({ receipt }) => receipt.number !== number))
       notify('success', 'Nota dihapus dari antrean.', number)
     }, 'Nota gagal dihapus dari antrean.')
   }
@@ -793,7 +768,7 @@ export default function ReceiptPage({ initialView = 'new' }) {
               <strong>Mode offline</strong>
               <p>{catalogAt ? 'Stok dan harga terakhir diterima ' + formatBackupDate(new Date(catalogAt)) + '. Nota baru masuk antrean.'
                 : 'Katalog belum tersimpan. Sambungkan ke server untuk memuat produk dan pelanggan.'}</p>
-              {loadError && <button className="nota-text-button" onClick={() => refreshAndSync()}>Coba sambungkan lagi</button>}
+              {loadError && <button className="nota-text-button" onClick={() => refresh()}>Coba sambungkan lagi</button>}
             </div>
           </div>}
           {cacheError && isOnline && !loadError && <p className="nota-message nota-backup-error" role="alert">Katalog belum bisa disimpan untuk penggunaan offline di browser ini.</p>}
