@@ -69,6 +69,8 @@
 }
 .nota-page .nota-sidebar nav > button:hover:not(:disabled), .nota-page .nota-exit button:hover:not(:disabled) { background: #ffffff12; color: #fff; }
 .nota-page .nota-sidebar nav > .nota-selected, .nota-page .nota-sidebar nav > .nota-selected:hover:not(:disabled) { background: transparent; color: var(--nota-side); }
+/* Gold menu icons, as in the reference design; the active one stays a darker yolk on the light notch. */
+.nota-sidebar nav > button .nota-icon, .nota-exit .nota-icon { color: var(--nota-yolk); }
 .nota-sidebar nav .nota-selected .nota-icon { color: #b47a1c; }
 /* Floating notch: one shape slides to the active menu and melts into the workspace via concave corners. */
 .nota-notch {
@@ -80,8 +82,9 @@
 .nota-notch::before, .nota-notch::after { content: ''; position: absolute; right: 0; width: var(--r); height: var(--r); }
 .nota-notch::before { bottom: 100%; background: radial-gradient(circle at 0 0, transparent calc(var(--r) - .5px), var(--nota-bg) var(--r)); }
 .nota-notch::after { top: 100%; background: radial-gradient(circle at 0 100%, transparent calc(var(--r) - .5px), var(--nota-bg) var(--r)); }
+.nota-tabbar-bg { display: none; }
 .nota-notch-still { transition: none; }
-@media (prefers-reduced-motion: reduce) { .nota-notch, .nota-sidebar nav > button { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .nota-notch, .nota-tabbar-hole, .nota-sidebar nav > button { transition: none; } }
 .nota-sidebar hr { width: calc(100% - 24px); margin: 12px 0 8px 5px; border: 0; border-top: 1px solid #ffffff24; }
 .nota-count { margin-left: auto; display: grid; place-items: center; min-width: 24px; height: 24px; border-radius: 50%; background: var(--nota-yolk); color: #3a2a05; font-size: 14px; }
 .nota-exit { margin-top: auto; border-top: 1px solid #ffffff24; padding: 12px 11px; }
@@ -165,7 +168,6 @@
   .nota-page { display: block; }
   .nota-sidebar .nota-brand { flex-direction: row; text-align: left; padding: 14px var(--nota-gutter) 8px; }
   .nota-brand .nota-avatar { width: 44px; height: 44px; font-size: 19px; box-shadow: 0 0 0 3px var(--nota-side), 0 0 0 5px var(--nota-yolk); }
-  .nota-notch { display: none; }
   .nota-sidebar hr { display: none; }
   .nota-topbar { min-height: 74px; flex-wrap: wrap; }
   .nota-account { font-size: 16px; }
@@ -191,11 +193,12 @@
 .nota-customer-bar { display: flex; align-items: center; gap: 12px; min-height: 74px; padding: 11px 16px; margin-bottom: 16px; }
 .nota-customer-bar > .nota-icon { color: var(--nota-accent); }
 .nota-customer-bar > button { margin-left: auto; }
-.nota-page .nota-text-button { display: inline-flex; align-items: center; gap: 6px; background: transparent; color: var(--nota-accent); border: 0; font-weight: 600; }
+.nota-page .nota-text-button { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; background: transparent; color: var(--nota-accent); border: 0; font-weight: 600; }
 .nota-item-search { display: flex; align-items: center; gap: 12px; min-height: 56px; padding-inline: 16px; color: var(--nota-muted); border: 1px solid #c4cfca; border-radius: 12px; background: #fff; }
 .nota-item-search input { flex: 1; color: var(--nota-ink); border: 0; padding: 6px 0; border-radius: 0; font-size: 18px; }
 .nota-item-search input::placeholder { color: #657470; }
-.nota-categories { display: flex; gap: 8px; overflow-x: auto; padding: 0 0 5px; margin: 12px 0; }
+.nota-categories { display: flex; gap: 8px; overflow-x: auto; padding: 0 0 5px; margin: 12px 0; scrollbar-width: none; }
+.nota-categories::-webkit-scrollbar { display: none; }
 .nota-page .nota-categories button { flex: 0 0 auto; min-height: 44px; padding-inline: 16px; border-radius: 24px; font-weight: 600; }
 .nota-page .nota-categories button[aria-pressed="true"] { background: var(--nota-accent); color: #fff; border-color: var(--nota-accent); }
 .nota-item-unit-filters button { white-space: nowrap; }
@@ -407,7 +410,7 @@
 .nota-editor-dialog :is(header, footer) { display: flex; align-items: center; gap: 8px; padding: 16px 20px; }
 .nota-editor-dialog header { justify-content: space-between; min-height: 72px; border-bottom: 1px solid var(--nota-line); }
 .nota-editor-dialog h2 { font-size: 21px; }
-.nota-page .nota-editor-dialog header button { border: 0; padding: 6px 10px; line-height: 1; font-size: 22px; }
+.nota-page .nota-editor-dialog header button { display: grid; place-items: center; min-width: 44px; min-height: 44px; border: 0; padding: 0; line-height: 1; font-size: 22px; }
 .nota-editor-dialog footer { border-top: 1px solid var(--nota-line); }
 .nota-page .nota-editor-dialog footer button { flex: 1 1 0; min-width: 0; min-height: 56px; font-size: 18px; font-weight: 700; }
 .nota-profile-fields { display: grid; align-content: start; gap: 13px; padding: 19px 20px; overflow-y: auto; overscroll-behavior: contain; }
@@ -521,7 +524,7 @@
 .nota-customer-dialog header, .nota-customer-dialog footer { display: flex; align-items: center; gap: 8px; padding: 16px 20px; }
 .nota-customer-dialog header { justify-content: space-between; border-bottom: 1px solid var(--nota-line); }
 .nota-customer-dialog header h2 { font-size: 21px; }
-.nota-page .nota-customer-dialog header button { border: 0; line-height: 1; font-size: 22px; }
+.nota-page .nota-customer-dialog header button { display: grid; place-items: center; min-width: 44px; min-height: 44px; border: 0; padding: 0; line-height: 1; font-size: 22px; }
 .nota-customer-fields { display: grid; gap: 15px; padding: 19px 20px; }
 .nota-customer-fields label { display: grid; gap: 6px; font-weight: 600; }
 .nota-customer-fields input { min-height: 50px; font-weight: 400; }
@@ -532,7 +535,7 @@
   .nota-customer-layout { grid-template-columns: 1fr; }
 }
 
-.nota-page .nota-history-open { color: inherit; font-weight: 700; text-align: left; border: 0; background: transparent; padding: 0; }
+.nota-page .nota-history-open { display: inline-flex; align-items: center; min-height: 44px; color: inherit; font-weight: 700; text-align: left; border: 0; background: transparent; padding: 0; }
 .nota-page .nota-history-open:hover:not(:disabled) { background: transparent; }
 .nota-history-row { cursor: pointer; }
 .nota-history-row:hover, .nota-history-row:focus-within { background: var(--nota-bg); }
@@ -686,12 +689,13 @@
 .nota-account-card { display: grid; gap: 13px; padding: 24px; }
 .nota-account-card h2 { margin: 0; font-size: 21px; }
 .nota-account-card label { display: grid; gap: 6px; font-weight: 600; }
-.nota-account-card input { width: 100%; min-height: 45px; font-weight: 400; }
+.nota-account-card input { width: 100%; min-height: 48px; font-weight: 400; }
+.nota-page .nota-account-card .nota-primary { min-height: 48px; }
 .nota-account-hint { margin-top: -4px; color: var(--nota-muted); font-size: 15px; }
 .nota-account-summary { justify-items: center; text-align: center; }
 .nota-account-summary .nota-avatar { width: 83px; height: 83px; font-size: 34px; background: #fbf3e1; color: var(--nota-side); box-shadow: 0 0 0 4px #fff, 0 0 0 6px var(--nota-yolk); }
 .nota-account-summary p { margin-top: -10px; color: var(--nota-muted); }
-.nota-account-summary > button:not(.nota-text-button) { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; font-weight: 600; }
+.nota-account-summary > button:not(.nota-text-button) { min-height: 48px; display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; font-weight: 600; }
 @media (max-width: 1250px) { .nota-account-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .nota-account-summary { grid-column: 1 / -1; } }
 @media (max-width: 760px) { .nota-account-grid { grid-template-columns: 1fr; gap: 16px; } .nota-account-card { padding: 20px; } }
 
@@ -831,7 +835,7 @@
   .nota-sidebar nav {
     position: fixed; z-index: 25; inset: auto 0 0 0; margin: 0;
     display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2px;
-    padding: 6px 6px max(6px, env(safe-area-inset-bottom)); background: var(--nota-side); box-shadow: 0 -6px 20px #17232126;
+    padding: 6px 6px max(6px, env(safe-area-inset-bottom)); background: transparent;
   }
   .nota-sidebar nav > .nota-nav-secondary, .nota-sidebar .nota-exit { display: none; }
   .nota-page .nota-sidebar nav > button {
@@ -840,7 +844,18 @@
   }
   .nota-page .nota-sidebar nav > .nota-more { display: flex; }
   .nota-sidebar nav > button .nota-icon { width: 23px; height: 23px; }
-  .nota-page .nota-sidebar nav > .nota-selected, .nota-page .nota-sidebar nav > .nota-selected:hover:not(:disabled) { background: var(--nota-bg); }
+  .nota-page .nota-sidebar nav > .nota-selected, .nota-page .nota-sidebar nav > .nota-selected:hover:not(:disabled) { background: transparent; }
+  /* Phone tab bar: the notch is a real hole in the SVG background, so content scrolling behind shows through it. */
+  /* Inside the hole: blur only (no tint, so the colour matches what is behind), cut to the exact hole shape so there is no box edge. */
+  .nota-notch {
+    right: auto; width: var(--notch-w); height: calc(var(--notch-y) + var(--notch-h)); transform: translateX(var(--notch-x));
+    background: transparent; clip-path: var(--notch-clip);
+    -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  }
+  .nota-notch::before, .nota-notch::after { display: none; }
+  .nota-tabbar-bg { display: block; position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; pointer-events: none; }
+  .nota-tabbar-bg > rect { fill: var(--nota-side); }
+  .nota-tabbar-hole { transition: transform .45s cubic-bezier(.34, 1.4, .5, 1); }
   .nota-more-dot { position: absolute; top: 7px; right: calc(50% - 17px); width: 9px; height: 9px; border-radius: 50%; background: var(--nota-yolk); box-shadow: 0 0 0 2px var(--nota-side); }
 
   .nota-page .nota-more-backdrop { display: block; position: fixed; z-index: 24; inset: 0; border: 0; border-radius: 0; background: #17232140; }
@@ -856,6 +871,18 @@
   .nota-page .nota-more-sheet .nota-selected, .nota-page .nota-more-sheet .nota-selected:hover:not(:disabled) { background: var(--nota-bg); color: var(--nota-side); }
   .nota-more-sheet .nota-count { min-width: 26px; height: 26px; font-size: 14px; }
 
+  /* "Lainnya" sheet motion: rises from its tab with a slight spring, items follow in sequence; closing is quicker than opening. */
+  .nota-more-sheet { transform-origin: 88% 100%; animation: nota-sheet-in .34s cubic-bezier(.2, .9, .3, 1.12) both; }
+  .nota-more-sheet > button { animation: nota-sheet-item .3s cubic-bezier(.2, .8, .3, 1) both; }
+  .nota-more-sheet > button:nth-child(2) { animation-delay: 40ms; }
+  .nota-more-sheet > button:nth-child(3) { animation-delay: 80ms; }
+  .nota-more-sheet > button:nth-child(4) { animation-delay: 120ms; }
+  .nota-page .nota-more-backdrop { animation: nota-fade-in .24s ease both; }
+  .nota-more-sheet.is-closing { pointer-events: none; animation: nota-sheet-out .18s cubic-bezier(.4, 0, 1, 1) both; }
+  .nota-page .nota-more-backdrop.is-closing { pointer-events: none; animation: nota-fade-out .18s ease-in both; }
+  .nota-sidebar nav > .nota-more .nota-icon { transition: transform .3s cubic-bezier(.2, .9, .3, 1.2); }
+  .nota-sidebar nav > .nota-more[aria-expanded="true"] .nota-icon { transform: rotate(90deg); }
+
   /* The cart summary floats just above the tab bar instead of the screen edge. */
   .nota-page .nota-cart-shortcut { bottom: calc(84px + env(safe-area-inset-bottom)); }
 }
@@ -863,4 +890,14 @@
 @media screen and (max-width: 520px) {
   .nota-steps li { flex-direction: column; justify-content: center; gap: 4px; min-height: 68px; text-align: center; }
   .nota-page .nota-tools button { flex: 1 1 100%; }
+}
+
+@keyframes nota-sheet-in { from { opacity: 0; transform: translateY(18px) scale(.95); } to { opacity: 1; transform: none; } }
+@keyframes nota-sheet-out { to { opacity: 0; transform: translateY(14px) scale(.97); } }
+@keyframes nota-sheet-item { from { opacity: 0; transform: translateY(8px); } }
+@keyframes nota-fade-in { from { opacity: 0; } }
+@keyframes nota-fade-out { to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .nota-more-sheet, .nota-more-sheet > button, .nota-more-backdrop { animation: none !important; }
+  .nota-sidebar nav > .nota-more .nota-icon { transition: none; }
 }
