@@ -1870,10 +1870,21 @@ function ReceiptDetail({ receipt, items, profile, back, updateStatus, busy, noti
     return quantity ? [{ name: item.name, unit: item.unit, quantity }] : []
   })
   const text = receiptText(receipt, lines, profile)
+  const isAndroid = navigator.userAgentData?.platform === 'Android' || /\bAndroid\b/i.test(navigator.userAgent)
   const status = syncStatus(receipt)
   const draft = receipt.status === 'draft'
   const date = formatReceiptDate(receipt.date)
   const address = receipt.customer.address || receipt.customer.area
+
+  function printReceipt() {
+    if (!isAndroid) {
+      window.print()
+      return
+    }
+    const slip = text + '\nTanda tangan / stempel penerima\n\n\n\n\n____________________________'
+    window.location.href = 'intent://print?text=' + encodeURIComponent(slip)
+      + '#Intent;scheme=billfinch;package=com.tinyfair.billfinch;end'
+  }
 
   async function shareReceipt() {
     if (navigator.share) {
@@ -1917,9 +1928,10 @@ function ReceiptDetail({ receipt, items, profile, back, updateStatus, busy, noti
           <div className="nota-detail-total"><span>Total</span><strong>{money(receipt.total)}</strong></div>
         </section>
         <div className="nota-detail-actions">
-          <button className="nota-primary nota-wide-button" onClick={() => window.print()}><Icon name="print" /> Cetak</button>
+          <button className="nota-primary nota-wide-button" onClick={printReceipt}><Icon name="print" /> {isAndroid ? 'Cetak langsung' : 'Cetak'}</button>
           <button className="nota-wide-button" onClick={shareReceipt}><Icon name="share" /> Bagikan</button>
         </div>
+        {isAndroid && <button className="nota-text-button" onClick={() => window.print()}>Cetak lewat browser</button>}
         {!receipt.local && receipt.status !== 'delivered' && <section className="nota-order-panel nota-detail-status">
           <h2>Ubah status</h2>
           <div>
