@@ -276,18 +276,32 @@ function ItemRows({ items, remove }) {
 
 const secondaryViews = new Set(['backup', 'sync', 'account'])
 
+// Outline of the notch cut out of the phone tab bar: concave flares at the top edge, rounded bottom corners.
+// x0 shifts it right, so the same shape can also clip a box that starts at the left flare.
+function tabBarHole(width, height, x0 = 0, flare = 16, round = 16) {
+  const x = (value) => value + x0
+  return `M ${x(-flare)} 0 A ${flare} ${flare} 0 0 1 ${x(0)} ${flare} V ${height - round} A ${round} ${round} 0 0 0 ${x(round)} ${height}` +
+    ` H ${x(width - round)} A ${round} ${round} 0 0 0 ${x(width)} ${height - round} V ${flare} A ${flare} ${flare} 0 0 1 ${x(width + flare)} 0 Z`
+}
+
 function Sidebar({ view, setView, pendingCount, profile, editProfile, signOut }) {
   // Phone only: the bottom tab bar keeps four main menus; the rest open from "Lainnya".
-  const [moreOpen, setMoreOpen] = useState(false)
+  // 'closing' keeps the sheet mounted until its exit animation ends.
+  const [moreState, setMoreState] = useState('closed')
+  const moreOpen = moreState === 'open'
+  function closeMore() {
+    setMoreState((state) => state === 'closed' || window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'closed' : 'closing')
+  }
   const navRef = useRef(null)
   const [notch, setNotch] = useState(null)
   useLayoutEffect(() => {
     const nav = navRef.current
     // Slide only when the menu changes; layout shifts (fonts, resize) snap without animation.
     const place = (still) => {
-      const active = nav.querySelector('[aria-current="page"]')
-      const next = active && { top: active.offsetTop, height: active.offsetHeight, still }
-      setNotch((prev) => prev && next && prev.top === next.top && prev.height === next.height ? prev : next)
+      // Phone keeps Backup/Sinkron/Akun under "Lainnya", so the visible active tab may be that button instead.
+      const active = [...nav.querySelectorAll('[aria-current="page"], .nota-more.nota-selected')].find((element) => element.offsetWidth)
+      const next = active && { top: active.offsetTop, height: active.offsetHeight, left: active.offsetLeft, width: active.offsetWidth, still }
+      setNotch((prev) => prev && next && ['top', 'height', 'left', 'width'].every((key) => prev[key] === next[key]) ? prev : next)
     }
     place(false)
     const observer = new ResizeObserver(() => place(true))
@@ -302,7 +316,7 @@ function Sidebar({ view, setView, pendingCount, profile, editProfile, signOut })
   const syncCount = pendingCount > 0 && <span className="nota-count">{pendingCount}</span>
 
   function open(key) {
-    setMoreOpen(false)
+    closeMore()
     setView(key)
   }
 
@@ -313,7 +327,20 @@ function Sidebar({ view, setView, pendingCount, profile, editProfile, signOut })
         <span><strong>{profile.name}</strong><small>{profile.storeAddress}</small></span>
       </button>
       <nav id="nota-navigation" aria-label="Menu nota" ref={navRef}>
-        {notch && <span className={'nota-notch' + (notch.still ? ' nota-notch-still' : '')} aria-hidden="true" style={{ '--notch-y': notch.top + 'px', '--notch-h': notch.height + 'px' }} />}
+        {notch && <span className={'nota-notch' + (notch.still ? ' nota-notch-still' : '')} aria-hidden="true" style={{
+          '--notch-y': notch.top + 'px', '--notch-h': notch.height + 'px',
+          // Phone: a blur layer cut to exactly the hole shape, flares included (16px each side).
+          '--notch-x': notch.left - 16 + 'px', '--notch-w': notch.width + 32 + 'px', '--notch-clip': "path('" + tabBarHole(notch.width, notch.top + notch.height, 16) + "')",
+        }} />}
+        {/* Phone tab bar: the dark background is drawn with a real hole, so whatever scrolls behind shows through the notch. */}
+        {notch && <svg className="nota-tabbar-bg" aria-hidden="true" focusable="false">
+          <mask id="nota-tabbar-mask">
+            <rect width="100%" height="100%" fill="#fff" />
+            <path className={'nota-tabbar-hole' + (notch.still ? ' nota-notch-still' : '')} d={tabBarHole(notch.width, notch.top + notch.height)}
+              style={{ transform: 'translateX(' + notch.left + 'px)' }} />
+          </mask>
+          <rect width="100%" height="100%" mask="url(#nota-tabbar-mask)" />
+        </svg>}
         {menus.map(([key, icon, label, shortLabel]) => (
           <Fragment key={key}>
             {key === 'backup' && <hr />}
@@ -324,14 +351,15 @@ function Sidebar({ view, setView, pendingCount, profile, editProfile, signOut })
           </Fragment>
         ))}
         <button type="button" className={'nota-more' + (secondaryViews.has(view) ? ' nota-selected' : '')} data-more
-          aria-expanded={moreOpen} aria-controls="nota-more-sheet" onClick={() => setMoreOpen(!moreOpen)}>
+          aria-expanded={moreOpen} aria-controls="nota-more-sheet" onClick={() => (moreOpen ? closeMore() : setMoreState('open'))}>
           <Icon name="more" /> <span>Lainnya</span>
           {pendingCount > 0 && <span className="nota-more-dot" role="img" aria-label={pendingCount + ' nota belum sinkron'} />}
         </button>
       </nav>
-      {moreOpen && <>
-        <button type="button" className="nota-more-backdrop" aria-label="Tutup menu lainnya" onClick={() => setMoreOpen(false)} />
-        <div id="nota-more-sheet" className="nota-more-sheet" onKeyDown={(event) => event.key === 'Escape' && setMoreOpen(false)}>
+      {moreState !== 'closed' && <>
+        <button type="button" className={'nota-more-backdrop' + (moreOpen ? '' : ' is-closing')} aria-label="Tutup menu lainnya" onClick={closeMore} />
+        <div id="nota-more-sheet" className={'nota-more-sheet' + (moreOpen ? '' : ' is-closing')} onKeyDown={(event) => event.key === 'Escape' && closeMore()}
+          onAnimationEnd={(event) => event.target === event.currentTarget && !moreOpen && setMoreState('closed')}>
           {menus.filter(([key]) => secondaryViews.has(key)).map(([key, icon, label]) => (
             <button key={key} type="button" className={view === key ? 'nota-selected' : undefined} aria-current={view === key ? 'page' : undefined}
               onClick={() => open(key)} autoFocus={key === 'backup'}>
