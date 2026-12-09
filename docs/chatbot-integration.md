@@ -165,7 +165,9 @@ Lease memakai `NOW()` PostgreSQL dan token klaim internal. Token mencegah worker
   - `/api/chatbot/settings`, `/api/chatbot/respond`, dan `/api/chatbot/deliveries*` memakai `CHATBOT_ADMIN_API_KEY` melalui header Bearer dan perbandingan tahan timing attack. CORS bukan pengganti autentikasi.
   - Payload simulator di `/api/chatbot/webhook` nonaktif secara default dan tidak dapat diaktifkan di production. Webhook Meta tetap menggunakan token verifikasi dan signature HMAC sendiri, bukan Admin API Key.
 3. **Penyimpanan Pengaturan & Retensi Data Webhook:**
-   - `auto_reply_stock_enabled` masih disimpan di memori proses Node.js (kembali ke default `.env` saat restart; rekomendasinya dipindahkan ke `dashboard_settings`).
+   - `auto_reply_stock_enabled` disimpan pada row singleton tabel PostgreSQL `chatbot_settings` melalui migration `011_chatbot_settings.sql`. Saat row belum tersedia, backend memakai `CHATBOT_AUTO_REPLY_STOCK_ENABLED` (default `true`); setelah perubahan melalui `PUT /api/chatbot/settings`, nilai dan `updated_at` dibaca dari PostgreSQL sehingga bertahan setelah restart.
+   - Kegagalan baca/tulis `chatbot_settings` menghasilkan respons error `500`; backend tidak mengembalikan sukses dengan nilai default ketika database gagal.
+   - Tabel ini terpisah dari `dashboard_settings` karena tabel dashboard hanya menerima `TIMESTAMPTZ` untuk metadata `lastBackup`/`lastSync`. Dashboard JSON backup/restore dan sinkronisasi transaksi tidak mengubah pengaturan chatbot.
    - Sebaliknya, tracking delivery dan deduplikasi webhook kini **persisten di PostgreSQL (`webhook_deliveries`)** sehingga bertahan setelah restart/multi-instance (dengan fallback cache memori hanya bila koneksi DB terputus saat demo lokal).
    - **Minimisasi & Retensi Data:** Tabel `webhook_deliveries` **tidak menyimpan raw payload webhook maupun pesan asli pelanggan**. `recipient_ref` otomatis dihapus (`NULL`) saat status `sent`. Catatan lama dapat dibersihkan secara berkala (retensi default **30 hari**) dengan memanggil `purgeExpiredWebhookDeliveries({ retentionDays: 30 })`.
 

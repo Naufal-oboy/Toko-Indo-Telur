@@ -40,7 +40,7 @@ Sistem Nota Digital & Chatbot Toko Indo Telur adalah aplikasi kasir berbasis web
 | --- | --- | --- |
 | Frontend | React 19, Vite | UI kasir responsif, routing internal (`/produk`, `/nota-baru`, `/katalog-api`), CSS modular. |
 | Backend | Node.js, Express 5, `pg` | REST API produk, dashboard, PostgreSQL connection pool, script migrasi & pengujian. |
-| Database | PostgreSQL | Skema aplikasi mencakup produk, transaksi, stok, pelanggan, outbox, satuan, akun/sesi, OTP, dan pemasukan; `verify-database.js` secara eksplisit memeriksa 8 tabel foundational. |
+| Database | PostgreSQL | Skema aplikasi mencakup produk, transaksi, stok, pelanggan, outbox, satuan, akun/sesi, OTP, pemasukan, dan settings chatbot; `verify-database.js` secara eksplisit memeriksa 9 tabel foundational. |
 | AI Service | Python 3.11+, FastAPI, scikit-learn | REST API port 8000, model intent classifier, RapidFuzz matcher, Pydantic v2 schemas. |
 | Generative AI | Google Gemini API (`google-genai`) | Model default `gemini-3.5-flash-lite` dengan *factuality guard* & *rate limiting*. |
 | Data Science | Python 3 | Dataset intent dummy 250 baris, evaluasi baseline TF-IDF + Naive Bayes tanpa library luar. |
@@ -238,7 +238,7 @@ Jalankan perintah berikut dari folder `backend/`:
 cd backend
 npm.cmd install
 npm.cmd run migrate       # Menjalankan semua migrasi secara idempoten
-npm.cmd run db:verify     # Memverifikasi 8 tabel foundational & constraint (rollback aman)
+npm.cmd run db:verify     # Memverifikasi 9 tabel foundational & constraint (rollback aman)
 npm.cmd run user:create -- kasir "Nama Kasir"
 npm.cmd run dev           # Menjalankan backend di http://localhost:3000
 ```
@@ -282,6 +282,8 @@ Untuk mengaktifkan balasan Gemini, isi variabel `GEMINI_API_KEY` di `ai-service/
 
 ## Verifikasi & Pengujian yang Tersedia
 
+Catatan: `npm.cmd run db:verify` saat ini juga memverifikasi tabel singleton PostgreSQL `chatbot_settings` dari migration `011_chatbot_settings.sql`.
+
 Pengujian yang sudah dapat dijalankan dan diverifikasi di repository ini:
 
 1. **Database Schema & Constraints (`backend/`):**
@@ -289,7 +291,7 @@ Pengujian yang sudah dapat dijalankan dan diverifikasi di repository ini:
    cd backend
    npm.cmd run db:verify
    ```
-   *Memverifikasi 8 tabel foundational (`customers`, `dashboard_settings`, `products`, `transactions`, `transaction_items`, `stock_movements`, `sync_records`, `webhook_deliveries`), sequence `dashboard_invoice_seq`, foreign key, validasi harga/stok non-negatif, pencegahan stok minus pada penjualan, constraint status pembayaran, constraint unik & status `webhook_deliveries`, serta trigger audit movement (data uji selalu di-rollback). Ini bukan jumlah total tabel skema keseluruhan; migration `006` dan `008`–`010` juga menambahkan `product_units`, `users`, `user_sessions`, `password_reset_codes`, dan `income_entries`.*
+   *Memverifikasi 9 tabel foundational (`chatbot_settings`, `customers`, `dashboard_settings`, `products`, `transactions`, `transaction_items`, `stock_movements`, `sync_records`, `webhook_deliveries`), sequence `dashboard_invoice_seq`, foreign key, validasi harga/stok non-negatif, pencegahan stok minus pada penjualan, constraint status pembayaran, constraint unik & status `webhook_deliveries`, serta trigger audit movement (data uji selalu di-rollback). Ini bukan jumlah total tabel skema keseluruhan; migration `006` dan `008`–`011` juga menambahkan tabel pendukung lain.*
 
 2. **Integration Test Autentikasi & OTP (`backend/`):**
    ```powershell

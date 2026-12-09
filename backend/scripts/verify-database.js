@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { pool } from "../src/config/database.js";
 
 const expectedTables = [
+  "chatbot_settings",
   "customers",
   "dashboard_settings",
   "products",
