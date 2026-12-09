@@ -665,3 +665,50 @@ class TestChatbotRespondEndpoint:
         assert data["matched_product"] is None
         assert "tidak tersedia" in data["reply"].lower()
         assert "belum ditemukan" not in data["reply"].lower()
+
+
+class TestHttpRateLimitAndSecurityHeaders:
+    """Verify HTTP rate limiting (429 + Retry-After) and security headers on AI endpoints."""
+
+    def test_http_rate_limit_blocks_excess_requests_and_sets_headers(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(main_module.settings, "AI_HTTP_MAX_REQUESTS_PER_MINUTE", 2)
+
+        first = client.get("/ai/health")
+        assert first.status_code == 200
+        assert first.headers["x-content-type-options"] == "nosniff"
+        assert first.headers["x-frame-options"] == "DENY"
+
+        second = client.get("/ai/health")
+        assert second.status_code == 200
+
+        blocked = client.get("/ai/health")
+        assert blocked.status_code == 429
+        assert int(blocked.headers["retry-after"]) >= 1
+        assert blocked.json()["success"] is False
+
+    def test_production_mode_fails_closed_when_api_key_missing(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(main_module.settings, "ENVIRONMENT", "production")
+        monkeypatch.setattr(main_module.settings, "AI_SERVICE_API_KEY", "")
+
+        res = client.post("/ai/predict-intent", json={"message": "halo"})
+        assert res.status_code == 503
+        assert res.json()["success"] is False
+
+        monkeypatch.setattr(main_module.settings, "AI_SERVICE_API_KEY", "prod-secret-token")
+        assert client.post("/ai/predict-intent", json={"message": "halo"}).status_code == 401
+        ok = client.post(
+            "/ai/predict-intent",
+            json={"message": "halo"},
+            headers={"X-API-Key": "prod-secret-token"},
+        )
+        assert ok.status_code == 200
+
+

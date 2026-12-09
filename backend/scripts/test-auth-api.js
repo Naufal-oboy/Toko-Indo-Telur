@@ -39,7 +39,12 @@ try {
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (cookie) headers.Cookie = cookie;
     const response = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
-    return { status: response.status, body: await response.json(), cookie: response.headers.get("set-cookie")?.split(";")[0] };
+    return {
+      status: response.status,
+      body: await response.json(),
+      cookie: response.headers.get("set-cookie")?.split(";")[0],
+      rawSetCookie: response.headers.get("set-cookie") || "",
+    };
   }
 
   assert.equal((await call("/api/dashboard")).status, 401, "dashboard must require a session");
@@ -55,6 +60,9 @@ try {
   assert.equal(login.status, 200);
   assert.deepEqual({ ...login.body.data, id: undefined }, { id: undefined, username: "ibu", displayName: "Ibu Uji", phone: null });
   assert.match(login.cookie, /^indo_telur_session=/);
+  assert.match(login.rawSetCookie, /HttpOnly/i);
+  assert.match(login.rawSetCookie, /SameSite=Lax/i);
+  assert.match(login.rawSetCookie, /Path=\/api/i);
   const { rows: [stored] } = await pool.query("SELECT token_hash FROM user_sessions");
   assert.notEqual(stored.token_hash, login.cookie.split("=")[1], "only the token hash is stored");
 

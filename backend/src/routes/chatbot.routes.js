@@ -16,13 +16,19 @@ import {
   requireChatbotAdminApiKey,
   requireChatbotSimulator,
 } from "../middleware/chatbot-security.middleware.js";
+import { createRateLimiter } from "../middleware/rate-limit.middleware.js";
 
 const router = Router();
+export const chatbotRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: Number(process.env.CHATBOT_RATE_LIMIT_MAX || 120),
+});
 
+router.use(chatbotRateLimiter);
 router.get("/health", getChatbotHealth);
 router.get("/settings", requireChatbotAdminApiKey, getChatbotSettings);
 router.put("/settings", requireChatbotAdminApiKey, updateChatbotSettings);
-router.post("/predict-intent", predictChatbotIntent);
+router.post("/predict-intent", requireChatbotAdminApiKey, predictChatbotIntent);
 router.post("/respond", requireChatbotAdminApiKey, respondChatbot);
 router.get("/deliveries", requireChatbotAdminApiKey, getChatbotDeliveries);
 router.post("/deliveries/recover-stale", requireChatbotAdminApiKey, recoverStaleChatbotDeliveries);

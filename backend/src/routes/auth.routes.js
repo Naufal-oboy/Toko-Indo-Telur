@@ -6,11 +6,27 @@ import {
   clearSessionCookie, createSession, hashPassword, hashToken, isValidPassword, normalizeDisplayName,
   normalizePhone, normalizeUsername, publicUser, readSessionToken, requireAuth, setSessionCookie, verifyPassword,
 } from "../auth.js";
+import { createRateLimiter } from "../middleware/rate-limit.middleware.js";
 
 const router = Router();
+export const loginRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: Number(process.env.LOGIN_RATE_LIMIT_MAX || 30),
+  message: "Terlalu banyak percobaan login. Coba lagi sebentar.",
+});
+export const forgotRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: Number(process.env.FORGOT_RATE_LIMIT_MAX || 15),
+  message: "Terlalu banyak permintaan OTP. Coba lagi sebentar.",
+});
+export const resetRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: Number(process.env.RESET_RATE_LIMIT_MAX || 25),
+  message: "Terlalu banyak percobaan reset password. Coba lagi sebentar.",
+});
 const maxFailures = 5;
 const lockWindowMs = 15 * 60 * 1000;
-// shortcut: failed-login counts live in this process's memory and reset on restart; move them to PostgreSQL if the API ever runs as several processes.
+// ponytail: failed-login counts live in this process's memory and reset on restart; move them to PostgreSQL if the API ever runs as several processes.
 const failures = new Map();
 
 function fail(res, status, message) {
@@ -24,12 +40,20 @@ function lockedOut(username) {
 }
 
 function recordFailure(username) {
-  const entry = failures.get(username) ?? { count: 0, resetAt: Date.now() + lockWindowMs };
+  const now = Date.now();
+  if (failures.size >= 10_000) {
+    for (const [k, v] of failures) {
+      if (v.resetAt <= now) failures.delete(k);
+    }
+    if (failures.size >= 10_000) failures.delete(failures.keys().next().value);
+  }
+  const existing = failures.get(username);
+  const entry = existing && existing.resetAt > now ? existing : { count: 0, resetAt: now + lockWindowMs };
   entry.count += 1;
   failures.set(username, entry);
 }
 
-router.post("/login", async (req, res) => {
+router.post("/login", loginRateLimiter, async (req, res) => {
   const username = normalizeUsername(req.body?.username);
   const password = req.body?.password;
   if (!username || typeof password !== "string" || !password) {
@@ -80,7 +104,7 @@ export function setOtpSenderForTest(sender) {
   sendOtp = sender ?? sendOtpViaWhatsapp;
 }
 
-router.post("/forgot", async (req, res) => {
+router.post("/forgot", forgotRateLimiter, async (req, res) => {
   const username = normalizeUsername(req.body?.username);
   if (!username) return fail(res, 400, "Isi username akun.");
   // Same answer whether or not the account exists, so this form cannot be used to discover usernames.
@@ -116,7 +140,7 @@ router.post("/forgot", async (req, res) => {
   await sendOtp({ phone: user.phone, code, username: user.username }).catch((error) => console.error("OTP gagal dikirim:", error.message));
 });
 
-router.post("/reset", async (req, res) => {
+router.post("/reset", resetRateLimiter, async (req, res) => {
   const username = normalizeUsername(req.body?.username);
   const code = typeof req.body?.code === "string" ? req.body.code.trim() : "";
   const newPassword = req.body?.newPassword;

@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     """Application settings loaded from environment variables and .env file."""
 
     PORT: int = 8000
+    ENVIRONMENT: str = "development"
     BACKEND_BASE_URL: str = "http://localhost:3000"
     BACKEND_TIMEOUT_SECONDS: float = 5.0
 
@@ -21,7 +22,9 @@ class Settings(BaseSettings):
     GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     GEMINI_TIMEOUT_SECONDS: float = 15.0
     GEMINI_MAX_CALLS_PER_MINUTE: int = 30
+    AI_HTTP_MAX_REQUESTS_PER_MINUTE: int = 120
     AI_SERVICE_API_KEY: str = ""
+    REQUIRE_API_KEY: bool = False
 
     LOW_STOCK_THRESHOLD: float = 5.0
     AUTO_REPLY_STOCK_ENABLED: bool = True
@@ -60,8 +63,12 @@ class Settings(BaseSettings):
 
     @property
     def api_key_auth_enabled(self) -> bool:
-        """Return True if optional X-API-Key protection is enabled."""
-        return bool(self.AI_SERVICE_API_KEY and self.AI_SERVICE_API_KEY.strip())
+        """Return True if X-API-Key protection is active (configured or required in production)."""
+        return (
+            self.REQUIRE_API_KEY
+            or self.ENVIRONMENT.strip().lower() == "production"
+            or bool(self.AI_SERVICE_API_KEY and self.AI_SERVICE_API_KEY.strip())
+        )
 
 
 @lru_cache(maxsize=1)

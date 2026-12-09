@@ -607,25 +607,28 @@ try {
   assert.equal(stockWhenEnabled.body.data.query_status, "matched");
   console.log("OK: Admin API key protection + PostgreSQL chatbot settings default, persistence, reload & failure handling");
 
-  // 3. Predict intent valid & invalid (TC-10 through backend)
-  const invalidIntentEmpty = await request("POST", "/api/chatbot/predict-intent", { message: "   " });
+  // 3. Predict intent valid & invalid (TC-10 through backend; requires admin API key)
+  const unauthIntent = await request("POST", "/api/chatbot/predict-intent", { message: "halo" });
+  assert.equal(unauthIntent.status, 401);
+
+  const invalidIntentEmpty = await adminRequest("POST", "/api/chatbot/predict-intent", { message: "   " });
   assert.equal(invalidIntentEmpty.status, 400);
   assert.equal(invalidIntentEmpty.body.success, false);
 
-  const invalidIntentType = await request("POST", "/api/chatbot/predict-intent", { message: 12345 });
+  const invalidIntentType = await adminRequest("POST", "/api/chatbot/predict-intent", { message: 12345 });
   assert.equal(invalidIntentType.status, 400);
 
-  const invalidIntentTooLong = await request("POST", "/api/chatbot/predict-intent", {
+  const invalidIntentTooLong = await adminRequest("POST", "/api/chatbot/predict-intent", {
     message: "a".repeat(2001),
   });
   assert.equal(invalidIntentTooLong.status, 400);
 
-  const validIntent = await request("POST", "/api/chatbot/predict-intent", {
+  const validIntent = await adminRequest("POST", "/api/chatbot/predict-intent", {
     message: "stok telor ada?",
   });
   assert.equal(validIntent.status, 200);
   assert.equal(validIntent.body.data.intent, "cek_stok");
-  console.log("OK: POST /api/chatbot/predict-intent (valid + invalid)");
+  console.log("OK: POST /api/chatbot/predict-intent (auth + valid + invalid)");
 
   // 4. Respond chatbot scenarios & input validation (TC-07, TC-08, TC-10)
   const invalidRespond = await adminRequest("POST", "/api/chatbot/respond", { message: "" });

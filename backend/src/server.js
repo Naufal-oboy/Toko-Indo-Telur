@@ -8,13 +8,39 @@ import dashboardRoutes from "./routes/dashboard.routes.js";
 import chatbotRoutes from "./routes/chatbot.routes.js";
 import authRoutes from "./routes/auth.routes.js";
 import { requireAuth } from "./auth.js";
+import { createRateLimiter } from "./middleware/rate-limit.middleware.js";
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const trustProxyHops = Number(process.env.TRUST_PROXY_HOPS || 0);
+if (Number.isInteger(trustProxyHops) && trustProxyHops > 0) {
+  app.set("trust proxy", trustProxyHops);
+}
+
+export const apiRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: Number(process.env.API_RATE_LIMIT_MAX || 240),
+});
+export const restoreRateLimiter = createRateLimiter({
+  windowMs: 15 * 60_000,
+  max: Number(process.env.RESTORE_RATE_LIMIT_MAX || 15),
+  message: "Terlalu banyak permintaan pemulihan data. Coba lagi dalam beberapa menit.",
+  keyFn: (req) => (req.user?.id ? `user:${req.user.id}` : req.ip || req.socket?.remoteAddress || "unknown"),
+});
+
+app.disable("x-powered-by");
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+  next();
+});
 
 app.use(cors({
   origin: process.env.FRONTEND_URL || "http://localhost:5173",
 }));
+app.use("/api", apiRateLimiter);
 
 function captureWebhookRawBody(req, _res, buf) {
   if (req.originalUrl && req.originalUrl.split("?")[0] === "/api/chatbot/webhook") {
@@ -25,7 +51,7 @@ function captureWebhookRawBody(req, _res, buf) {
 app.use("/api/auth", express.json(), authRoutes);
 // Auth runs before the 10 MB restore parser so anonymous requests are rejected without reading big bodies.
 app.use("/api/dashboard", requireAuth);
-app.use("/api/dashboard/restore", express.json({ limit: "10mb" }));
+app.use("/api/dashboard/restore", restoreRateLimiter, express.json({ limit: "10mb" }));
 app.use("/api/dashboard", express.json(), dashboardRoutes);
 app.use(express.json({ verify: captureWebhookRawBody }));
 app.use(express.urlencoded({ extended: false, verify: captureWebhookRawBody }));
@@ -41,8 +67,8 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-// Cek koneksi database
-app.get("/api/db-check", async (req, res) => {
+// Cek koneksi database (khusus pengguna terautentikasi)
+app.get("/api/db-check", requireAuth, async (req, res) => {
   try {
     const result = await pool.query(`
       SELECT

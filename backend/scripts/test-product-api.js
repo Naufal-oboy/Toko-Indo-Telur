@@ -50,6 +50,7 @@ async function cleanup() {
 
 try {
   await pool.query("INSERT INTO users (username, display_name, password_hash) VALUES ($1, $1, $2)", [testUsername, await hashPassword("rahasia-uji")]);
+  expectStatus(await request("GET", "/api/db-check"), 401, "database check tanpa login ditolak");
   expectStatus(await request("POST", "/api/products", { name: "Tanpa sesi", price: 1 }), 401, "tulis produk tanpa login ditolak");
   const login = await request("POST", "/api/auth/login", { username: testUsername, password: "rahasia-uji" });
   expectStatus(login, 200, "login akun uji");
@@ -135,6 +136,18 @@ try {
     409,
     "menolak penghapusan produk yang berelasi",
   );
+
+  const injectionPayload = "Telur <script>alert(1)</script>'; DROP TABLE products;--";
+  const injectionCreate = await request("POST", "/api/products", {
+    name: injectionPayload,
+    price: "1000",
+    unit: "pcs",
+  });
+  expectStatus(injectionCreate, 201, "menyimpan payload SQLi/XSS secara literal tanpa eksekusi");
+  createdProductIds.push(injectionCreate.body.data.id);
+  assert.equal(injectionCreate.body.data.name, injectionPayload);
+  expectStatus(await request("DELETE", `/api/products/${injectionCreate.body.data.id}`), 200, "hapus produk uji SQLi/XSS");
+  createdProductIds.pop();
 } finally {
   try {
     await cleanup();

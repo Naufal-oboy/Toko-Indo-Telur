@@ -42,6 +42,8 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     """FastAPI TestClient with lifespan enabled, isolated from local .env keys."""
     monkeypatch.setattr(main_module.settings, "GEMINI_API_KEY", "")
     main_module.generative_service.reset_rate_limiter()
+    main_module.http_rate_limiter.reset()
     with TestClient(main_module.app) as test_client:
         yield test_client
     main_module.generative_service.reset_rate_limiter()
+    main_module.http_rate_limiter.reset()

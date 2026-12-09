@@ -9,9 +9,12 @@ function parseBearerToken(authorization) {
   return match?.[1] || null;
 }
 
+const PLACEHOLDER_ADMIN_KEY = "replace_with_a_strong_random_secret";
+
 export function requireChatbotAdminApiKey(req, res, next) {
   const expectedKey = (process.env.CHATBOT_ADMIN_API_KEY || "").trim();
-  if (!expectedKey) {
+  const minLength = process.env.NODE_ENV === "production" ? 16 : 1;
+  if (!expectedKey || expectedKey === PLACEHOLDER_ADMIN_KEY || expectedKey.length < minLength) {
     return res.status(503).json({
       success: false,
       message: "Layanan administrasi chatbot belum tersedia.",

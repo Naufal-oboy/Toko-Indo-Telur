@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import hmac
 import logging
+import math
+import threading
+import time
+from collections import deque
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -69,8 +73,67 @@ app.add_middleware(
     allow_origins=settings.cors_origins_list,
     allow_credentials=True,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["*"],
+    allow_headers=["Content-Type", "X-API-Key"],
 )
+
+
+class _PerIpRateLimiter:
+    """ponytail: in-memory per-process rate limiter; move to Redis/gateway if horizontally scaled."""
+
+    def __init__(self, window_seconds: float = 60.0, max_keys: int = 10_000) -> None:
+        self.window_seconds = window_seconds
+        self.max_keys = max_keys
+        self._lock = threading.Lock()
+        self._buckets: dict[str, deque[float]] = {}
+
+    def check(self, key: str, max_requests: int) -> tuple[bool, int]:
+        now = time.monotonic()
+        cutoff = now - self.window_seconds
+        with self._lock:
+            bucket = self._buckets.get(key)
+            if bucket is None:
+                if len(self._buckets) >= self.max_keys:
+                    stale = [k for k, q in self._buckets.items() if not q or q[-1] <= cutoff]
+                    for k in stale:
+                        del self._buckets[k]
+                    if len(self._buckets) >= self.max_keys:
+                        del self._buckets[next(iter(self._buckets))]
+                bucket = deque()
+                self._buckets[key] = bucket
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            if len(bucket) >= max_requests:
+                retry_after = max(1, math.ceil(self.window_seconds - (now - bucket[0])))
+                return False, retry_after
+            bucket.append(now)
+            return True, 0
+
+    def reset(self) -> None:
+        with self._lock:
+            self._buckets.clear()
+
+
+http_rate_limiter = _PerIpRateLimiter()
+
+
+@app.middleware("http")
+async def security_and_rate_limit_middleware(request: Request, call_next):
+    client_ip = request.client.host if request.client else "unknown"
+    allowed, retry_after = http_rate_limiter.check(
+        client_ip,
+        max(1, settings.AI_HTTP_MAX_REQUESTS_PER_MINUTE),
+    )
+    if not allowed:
+        response = _error_response(
+            429,
+            "Terlalu banyak permintaan ke layanan AI. Coba lagi sebentar.",
+        )
+        response.headers["Retry-After"] = str(retry_after)
+    else:
+        response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    return response
 
 
 def _error_response(status_code: int, message: str) -> JSONResponse:
@@ -134,10 +197,15 @@ async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSON
 def _verify_optional_api_key(
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
 ) -> None:
-    """Require X-API-Key only when AI_SERVICE_API_KEY is configured."""
+    """Require X-API-Key when configured, and fail closed in production if missing."""
     if not settings.api_key_auth_enabled:
         return
     expected = settings.AI_SERVICE_API_KEY.strip()
+    if not expected:
+        raise StarletteHTTPException(
+            status_code=503,
+            detail="AI_SERVICE_API_KEY belum dikonfigurasi pada server.",
+        )
     if not x_api_key or not hmac.compare_digest(x_api_key.strip(), expected):
         raise StarletteHTTPException(
             status_code=401,
