@@ -164,7 +164,17 @@ Menyimpan pasangan metadata key-value bertipe timestamp untuk operasional dashbo
 - `name TEXT PRIMARY KEY`: Nama konfigurasi (misalnya `'lastBackup'`, `'lastSync'`).
 - `value TIMESTAMPTZ NOT NULL`: Nilai timestamp terakhir operasi dilakukan.
 
-### 8. `webhook_deliveries` (Ditambahkan pada `005_webhook_deliveries.sql`)
+### 8. `chatbot_settings` (Ditambahkan pada `011_chatbot_settings.sql`)
+Menyimpan pengaturan pemilik chatbot yang harus bertahan setelah proses backend diinisialisasi ulang.
+- `id SMALLINT PRIMARY KEY CHECK (id = 1)`: Kunci singleton; tabel hanya menyimpan satu konfigurasi chatbot.
+- `auto_reply_stock_enabled BOOLEAN NOT NULL`: Toggle jawaban stok otomatis.
+- `updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`: Waktu terakhir toggle disimpan.
+
+Migration tidak membuat row awal. Jika row belum ada, service memakai nilai `CHATBOT_AUTO_REPLY_STOCK_ENABLED` (default aplikasi saat ini `true`); setelah PUT settings berhasil, nilai disimpan pada row singleton.
+
+Tabel ini sengaja terpisah dari `dashboard_settings`, yang hanya menyimpan timestamp `lastBackup`/`lastSync`. Dashboard JSON backup/restore dan sinkronisasi transaksi tidak mengubah pengaturan chatbot.
+
+### 9. `webhook_deliveries` (Ditambahkan pada `005_webhook_deliveries.sql`)
 Menyimpan pelacakan outbox dan idempotensi pengiriman balasan webhook WhatsApp agar retry webhook tidak memanggil ulang AI Service secara berulang dan membedakan kegagalan definitif, sementara, maupun timeout ambigu (`unknown`).
 - `id BIGSERIAL PRIMARY KEY`: ID internal catatan delivery.
 - `provider VARCHAR(32) NOT NULL`: Sumber webhook (saat ini digunakan `'meta_whatsapp'` atau `'simulator'`).
@@ -239,9 +249,10 @@ Untuk mencegah pencatatan transaksi ganda akibat gangguan jaringan atau retry pe
 Dari folder `backend/`:
 ```powershell
 npm.cmd run migrate    # Menjalankan script run-migrations.js dengan advisory lock
-npm.cmd run db:verify  # Memverifikasi 8 tabel aplikasi, sequence invoice, foreign key, dan constraint
+npm.cmd run db:verify  # Memverifikasi 9 tabel aplikasi, sequence invoice, foreign key, dan constraint
 ```
 
 ### Catatan Pemeliharaan Migration
-1. Skrip `backend/scripts/verify-database.js` memverifikasi 8 tabel aplikasi (`customers`, `dashboard_settings`, `products`, `transactions`, `transaction_items`, `stock_movements`, `sync_records`, `webhook_deliveries`), sequence `dashboard_invoice_seq`, foreign key, constraint stok, constraint status pembayaran (`ck_transactions_payment_state`), serta constraint unique `(provider, external_message_id)` dan status `webhook_deliveries`.
+0. Migration `011_chatbot_settings.sql` menambahkan tabel singleton `chatbot_settings`; verifikasi tabel ini dijalankan oleh `backend/scripts/verify-database.js`.
+1. Skrip `backend/scripts/verify-database.js` memverifikasi 9 tabel aplikasi (`chatbot_settings`, `customers`, `dashboard_settings`, `products`, `transactions`, `transaction_items`, `stock_movements`, `sync_records`, `webhook_deliveries`), sequence `dashboard_invoice_seq`, foreign key, constraint stok, constraint status pembayaran (`ck_transactions_payment_state`), serta constraint unique `(provider, external_message_id)` dan status `webhook_deliveries`.
 2. Perubahan skema database di masa mendatang wajib dibuat melalui file migrasi baru. Mekanisme checksum SHA-256 pada tabel `schema_migrations` menolak perubahan isi pada file yang sudah dijalankan.

@@ -10,6 +10,7 @@ const DEFAULT_GRAPH_API_VERSION = "v21.0";
 const DEFAULT_META_GRAPH_BASE_URL = "https://graph.facebook.com";
 const WEBHOOK_DEDUP_TTL_MS = 15 * 60 * 1000;
 const WEBHOOK_DEDUP_MAX_ENTRIES = 5000;
+const CHATBOT_SETTINGS_ROW_ID = 1;
 
 const processedWebhookMessages = new Map();
 const testProviderEndpoints = {
@@ -45,13 +46,12 @@ function parseBooleanEnv(rawValue, defaultValue) {
   return defaultValue;
 }
 
-const chatbotRuntimeSettings = {
-  auto_reply_stock_enabled: parseBooleanEnv(
+function getDefaultChatbotStockAutoReplyEnabled() {
+  return parseBooleanEnv(
     process.env.CHATBOT_AUTO_REPLY_STOCK_ENABLED,
     true,
-  ),
-  updated_at: null,
-};
+  );
+}
 
 export function getAiServiceConfig() {
   const rawUrl = (process.env.AI_SERVICE_URL || DEFAULT_AI_SERVICE_URL).trim();
@@ -244,23 +244,44 @@ export function resetProcessedWebhookMessages() {
   processedWebhookMessages.clear();
 }
 
-export function getChatbotSettingsState() {
+export async function getChatbotSettingsState(dbPool = pool) {
+  const { rows } = await dbPool.query(
+    `SELECT auto_reply_stock_enabled, updated_at
+     FROM chatbot_settings
+     WHERE id = $1`,
+    [CHATBOT_SETTINGS_ROW_ID],
+  );
+
+  if (rows.length === 0) {
+    return {
+      auto_reply_stock_enabled: getDefaultChatbotStockAutoReplyEnabled(),
+      updated_at: null,
+    };
+  }
+
   return {
-    auto_reply_stock_enabled: chatbotRuntimeSettings.auto_reply_stock_enabled,
-    updated_at: chatbotRuntimeSettings.updated_at,
+    auto_reply_stock_enabled: Boolean(rows[0].auto_reply_stock_enabled),
+    updated_at: rows[0].updated_at
+      ? new Date(rows[0].updated_at).toISOString()
+      : null,
   };
 }
 
-export function setChatbotSettingsState({ auto_reply_stock_enabled }) {
-  chatbotRuntimeSettings.auto_reply_stock_enabled = auto_reply_stock_enabled;
-  chatbotRuntimeSettings.updated_at = new Date().toISOString();
-  return getChatbotSettingsState();
-}
+export async function setChatbotSettingsState({ auto_reply_stock_enabled, dbPool = pool }) {
+  const { rows: [row] } = await dbPool.query(
+    `INSERT INTO chatbot_settings (id, auto_reply_stock_enabled)
+     VALUES ($1, $2)
+     ON CONFLICT (id) DO UPDATE
+       SET auto_reply_stock_enabled = EXCLUDED.auto_reply_stock_enabled,
+           updated_at = NOW()
+     RETURNING auto_reply_stock_enabled, updated_at`,
+    [CHATBOT_SETTINGS_ROW_ID, auto_reply_stock_enabled],
+  );
 
-export function resetChatbotSettingsState(defaultEnabled = true) {
-  chatbotRuntimeSettings.auto_reply_stock_enabled = defaultEnabled;
-  chatbotRuntimeSettings.updated_at = null;
-  return getChatbotSettingsState();
+  return {
+    auto_reply_stock_enabled: Boolean(row.auto_reply_stock_enabled),
+    updated_at: new Date(row.updated_at).toISOString(),
+  };
 }
 
 /**
@@ -379,10 +400,9 @@ export async function requestChatbotRespond({
   dbPool = pool,
 }) {
   const config = getAiServiceConfig();
-  const effectiveStockAutoReply =
-    typeof autoReplyStockEnabled === "boolean"
-      ? autoReplyStockEnabled
-      : chatbotRuntimeSettings.auto_reply_stock_enabled;
+  const effectiveStockAutoReply = typeof autoReplyStockEnabled === "boolean"
+    ? autoReplyStockEnabled
+    : (await getChatbotSettingsState(dbPool)).auto_reply_stock_enabled;
 
   let resolvedProducts = products;
   let catalogSource = "request_payload";

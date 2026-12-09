@@ -331,6 +331,7 @@ const originalAppSecret = process.env.WHATSAPP_APP_SECRET;
 const originalAccessToken = process.env.WHATSAPP_ACCESS_TOKEN;
 const originalPhoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
 const originalPgOptions = process.env.PGOPTIONS;
+const originalChatbotStockSetting = process.env.CHATBOT_AUTO_REPLY_STOCK_ENABLED;
 const originalAdminApiKey = process.env.CHATBOT_ADMIN_API_KEY;
 const originalSimulatorEnabled = process.env.CHATBOT_SIMULATOR_ENABLED;
 const originalNodeEnv = process.env.NODE_ENV;
@@ -345,6 +346,7 @@ let schema;
 let schemaCreated = false;
 let pool;
 let server;
+let reloadedPool;
 
 if (process.env.PGDATABASE) {
   adminPool = new pg.Pool({
@@ -374,19 +376,20 @@ process.env.WHATSAPP_ACCESS_TOKEN = "";
 process.env.WHATSAPP_PHONE_NUMBER_ID = "";
 process.env.CHATBOT_ADMIN_API_KEY = testAdminApiKey;
 process.env.CHATBOT_SIMULATOR_ENABLED = "true";
+process.env.CHATBOT_AUTO_REPLY_STOCK_ENABLED = "true";
 process.env.NODE_ENV = "test";
 
 ({ pool } = await import("../src/config/database.js"));
 const {
   beginOrInspectWebhookDelivery,
+  getChatbotSettingsState,
   getWebhookDeliveryById,
   recoverStaleWebhookDeliveries,
-  resetChatbotSettingsState,
+  requestChatbotRespond,
   resetProcessedWebhookMessages,
   setTestProviderEndpoints,
 } = await import("../src/services/chatbot.service.js");
 
-resetChatbotSettingsState(true);
 resetProcessedWebhookMessages();
 setTestProviderEndpoints();
 
@@ -401,11 +404,13 @@ if (schemaCreated) {
     "005_webhook_deliveries.sql",
     "006_product_units.sql",
     "007_webhook_processing_recovery.sql",
+    "011_chatbot_settings.sql",
   ]) {
     await pool.query(
       await readFile(new URL("../src/database/migrations/" + filename, import.meta.url), "utf8"),
     );
   }
+  await pool.query("DELETE FROM chatbot_settings");
   const activeProduct = await pool.query(
     `INSERT INTO products (sku, name, description, category, price, unit, is_active)
      VALUES ('TLR-RAK30', 'Telur Ayam Ras 1 Rak', 'Telur ayam ras segar isi 30 butir per rak', 'Telur', 58000.00, 'rak', TRUE)
@@ -509,6 +514,8 @@ try {
   const configuredAdminKey = await adminRequest("GET", "/api/chatbot/settings");
   assert.equal(configuredAdminKey.status, 200);
   assert.equal(configuredAdminKey.body.success, true);
+  assert.equal(configuredAdminKey.body.data.auto_reply_stock_enabled, true);
+  assert.equal(configuredAdminKey.body.data.updated_at, null);
   assert.ok(!configuredAdminKey.text.includes(testAdminApiKey));
 
   const savedAdminKey = process.env.CHATBOT_ADMIN_API_KEY;
@@ -529,6 +536,57 @@ try {
   assert.equal(disableStock.status, 200);
   assert.equal(disableStock.body.data.auto_reply_stock_enabled, false);
 
+  const persistedSetting = await pool.query(
+    "SELECT auto_reply_stock_enabled FROM chatbot_settings WHERE id = 1",
+  );
+  assert.equal(persistedSetting.rows[0].auto_reply_stock_enabled, false);
+
+  reloadedPool = new pg.Pool({
+    host: process.env.PGHOST || "localhost",
+    port: Number(process.env.PGPORT || 5432),
+    database: process.env.PGDATABASE,
+    user: process.env.PGUSER,
+    password: process.env.PGPASSWORD,
+  });
+  const reloadedSettings = await getChatbotSettingsState(reloadedPool);
+  assert.equal(reloadedSettings.auto_reply_stock_enabled, false);
+  assert.ok(reloadedSettings.updated_at);
+
+  await pool.query("ALTER TABLE chatbot_settings RENAME TO chatbot_settings_unavailable");
+  try {
+    const failedSettingsRead = await adminRequest("GET", "/api/chatbot/settings");
+    assert.equal(failedSettingsRead.status, 500);
+    assert.equal(failedSettingsRead.body.success, false);
+
+    const failedSettingsWrite = await adminRequest("PUT", "/api/chatbot/settings", {
+      auto_reply_stock_enabled: true,
+    });
+    assert.equal(failedSettingsWrite.status, 500);
+    assert.equal(failedSettingsWrite.body.success, false);
+  } finally {
+    await pool.query("ALTER TABLE chatbot_settings_unavailable RENAME TO chatbot_settings");
+  }
+
+  const unavailableDbPool = {
+    query: async () => {
+      const error = new Error("database unavailable in test");
+      error.code = "ECONNREFUSED";
+      throw error;
+    },
+  };
+  await assert.rejects(
+    () => getChatbotSettingsState(unavailableDbPool),
+    /database unavailable in test/,
+  );
+  await assert.rejects(
+    () => requestChatbotRespond({
+      message: "stok telur ada?",
+      products: sampleProducts,
+      dbPool: unavailableDbPool,
+    }),
+    /database unavailable in test/,
+  );
+
   const stockWhenDisabled = await adminRequest("POST", "/api/chatbot/respond", {
     message: "stok telur ada?",
     products: sampleProducts,
@@ -547,7 +605,7 @@ try {
   assert.equal(stockWhenEnabled.body.data.intent, "cek_stok");
   assert.equal(stockWhenEnabled.body.data.auto_reply_stock_enabled, true);
   assert.equal(stockWhenEnabled.body.data.query_status, "matched");
-  console.log("OK: Admin API key protection + PUT /api/chatbot/settings stock auto-reply toggle");
+  console.log("OK: Admin API key protection + PostgreSQL chatbot settings default, persistence, reload & failure handling");
 
   // 3. Predict intent valid & invalid (TC-10 through backend)
   const invalidIntentEmpty = await request("POST", "/api/chatbot/predict-intent", { message: "   " });
@@ -1313,6 +1371,9 @@ try {
   if (originalPgOptions === undefined) delete process.env.PGOPTIONS;
   else process.env.PGOPTIONS = originalPgOptions;
 
+  if (originalChatbotStockSetting === undefined) delete process.env.CHATBOT_AUTO_REPLY_STOCK_ENABLED;
+  else process.env.CHATBOT_AUTO_REPLY_STOCK_ENABLED = originalChatbotStockSetting;
+
   if (originalAdminApiKey === undefined) delete process.env.CHATBOT_ADMIN_API_KEY;
   else process.env.CHATBOT_ADMIN_API_KEY = originalAdminApiKey;
 
@@ -1330,6 +1391,9 @@ try {
   }
   if (pool) {
     await pool.end();
+  }
+  if (reloadedPool) {
+    await reloadedPool.end();
   }
   if (schemaCreated && adminPool) {
     await adminPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);

@@ -54,7 +54,17 @@ function validateNonEmptyMessage(rawMessage) {
 export async function getChatbotHealth(req, res) {
   const aiConfig = getAiServiceConfig();
   const waConfig = getWhatsappConfig();
-  const settings = getChatbotSettingsState();
+  let settings;
+
+  try {
+    settings = await getChatbotSettingsState();
+  } catch (error) {
+    console.error("Chatbot settings database read failed:", error.code || error.message);
+    return res.status(500).json({
+      success: false,
+      message: "Gagal membaca pengaturan chatbot dari database.",
+    });
+  }
 
   try {
     const aiHealth = await checkAiServiceHealth();
@@ -92,15 +102,23 @@ export async function getChatbotHealth(req, res) {
   }
 }
 
-export function getChatbotSettings(req, res) {
-  return res.status(200).json({
-    success: true,
-    message: "Pengaturan chatbot berhasil diambil",
-    data: getChatbotSettingsState(),
-  });
+export async function getChatbotSettings(req, res) {
+  try {
+    return res.status(200).json({
+      success: true,
+      message: "Pengaturan chatbot berhasil diambil",
+      data: await getChatbotSettingsState(),
+    });
+  } catch (error) {
+    console.error("Chatbot settings database read failed:", error.code || error.message);
+    return res.status(500).json({
+      success: false,
+      message: "Gagal membaca pengaturan chatbot dari database.",
+    });
+  }
 }
 
-export function updateChatbotSettings(req, res) {
+export async function updateChatbotSettings(req, res) {
   const body = req.body;
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return res.status(400).json({
@@ -116,9 +134,18 @@ export function updateChatbotSettings(req, res) {
     });
   }
 
-  const updated = setChatbotSettingsState({
-    auto_reply_stock_enabled: body.auto_reply_stock_enabled,
-  });
+  let updated;
+  try {
+    updated = await setChatbotSettingsState({
+      auto_reply_stock_enabled: body.auto_reply_stock_enabled,
+    });
+  } catch (error) {
+    console.error("Chatbot settings database write failed:", error.code || error.message);
+    return res.status(500).json({
+      success: false,
+      message: "Gagal menyimpan pengaturan chatbot ke database.",
+    });
+  }
 
   return res.status(200).json({
     success: true,
