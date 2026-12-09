@@ -302,7 +302,8 @@ Jumlah kesalahan kedua konfigurasi sama (7 pesan), tetapi satu pesan salah denga
 ### Pemilihan Konfigurasi
 
 Accuracy dan macro-F1 kedua konfigurasi sama pada split ini. Konfigurasi B lebih baik pada `cek_harga` tetapi lebih buruk pada `lainnya`. Script menandai Konfigurasi A sebagai "dipilih" hanya karena urutan pertama saat nilai seri, bukan karena lebih unggul.
-Keputusan tim: [ISI: mis. memilih A karena lebih sederhana, atau menunggu hasil k-fold].
+
+Keputusan tim: memilih Konfigurasi A sebagai baseline. Nilai kedua konfigurasi sama, dan Konfigurasi A lebih sederhana serta tidak pernah salah memasukkan pesan ke kelas `lainnya` pada data uji ini. Baseline ini hanya dipakai sebagai pembanding, sedangkan model yang dipakai chatbot adalah `tfidf_linear_svc` di `ai-service` (bagian 8).
 
 ### Keterbatasan Evaluasi
 
@@ -314,10 +315,10 @@ Keputusan tim: [ISI: mis. memilih A karena lebih sederhana, atau menunggu hasil 
 
 ## 8. Hubungan dengan Folder `ai-service/` & Alur Handoff
 
-- **Perbedaan Dataset:** Folder `ai-service/` menggunakan dataset internal dummy awal sebanyak **202 baris mentah (200 setelah deduplikasi)** dan menghasilkan metrik evaluasi accuracy 0.9250 / macro-F1 0.9229 dengan model `tfidf_linear_svc`.
-- **Larangan Perbandingan Langsung:** Angka **0.86** (baseline DS 250 baris) dan **0.925** (model AI 200 baris) **tidak boleh dibandingkan langsung** karena dataset, jumlah sampel, serta algoritma pembandingnya berbeda.
-- **Status Retraining:** Model aktif pada `ai-service` saat ini **belum di-retrain** menggunakan dataset 250 baris milik Data Science.
-- **Alur Handoff Dataset:** File `dataset_intent_dummy.csv` ini disiapkan untuk dioper ke tim AI Service sebagai masukan argumen `--dataset` pada script retraining:
+- **Perbedaan Dataset:** Pada pekan 1 folder `ai-service/` memakai dataset dummy internal sebanyak **202 baris mentah (200 setelah deduplikasi)** dengan hasil accuracy 0.9250 dan macro-F1 0.9229. Dataset itu sekarang hanya disimpan sebagai data uji lokal tambahan.
+- **Status Retraining:** Model aktif di `ai-service` **sudah di-retrain** memakai `dataset_intent_dummy.csv` dari folder ini. Dari 250 baris mentah tersisa 238 baris unik setelah normalisasi teks dan deduplikasi, lalu dibagi menjadi 190 data latih dan 48 data uji. Model terpilih `tfidf_linear_svc` mendapat accuracy 0.9583 dan macro-F1 0.9599. Rinciannya ada di `ai-service/README.md` bagian 7.
+- **Larangan Perbandingan Langsung:** Angka **0.86** (baseline DS) dan **0.9583** (model AI) **tidak boleh dibandingkan langsung** karena jumlah baris setelah deduplikasi, jumlah data uji, fitur, serta algoritmanya berbeda. Semua angka berasal dari data dummy sehingga bukan kinerja pada chat pelanggan asli.
+- **Alur Handoff Dataset:** File `dataset_intent_dummy.csv` sudah dipakai tim AI Service sebagai masukan argumen `--dataset` pada script retraining:
   ```bash
   cd ai-service
   python src/train_evaluate.py --dataset ../data-science/data/dataset_intent_dummy.csv
@@ -336,4 +337,3 @@ Keputusan tim: [ISI: mis. memilih A karena lebih sederhana, atau menunggu hasil 
    - Pertanyaan 3 sudah dicek di notebook, gula merah dan tepung terigu disebut di pesan tetapi tidak ada di daftar produk, dan satuan kg, liter, serta butir belum ada. Tindak lanjutnya menambah aturan konversi satuan dan balasan "produk tidak tersedia".
    - Menambah variasi kata negatif dan teks di luar cakupan (_out-of-scope_) pada kelas `lainnya` untuk menaikkan precision kelas `cek_stok`.
    - Menambah confusion matrix dan stratified k-fold, serta menyimpan hasil split sebagai `train.csv` dan `test.csv`.
-   - Menguji performa classifier lanjutan (misalnya SVM linier dengan char n-gram) sebelum handoff final ke AI Service.
