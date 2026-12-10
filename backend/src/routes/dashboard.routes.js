@@ -181,6 +181,15 @@ router.post("/customers", async (req, res) => {
   reply(res, customer(row), 201);
 });
 
+router.put("/customers/:id", async (req, res) => {
+  const { rows: [row] } = await pool.query(
+    "UPDATE customers SET name=$1, owner=$2, phone=$3, address=$4 WHERE id=$5 RETURNING *",
+    [...customerInput(req.body ?? {}), id(req.params.id)],
+  );
+  if (!row) fail("Pelanggan tidak ditemukan.", 404);
+  reply(res, customer(row));
+});
+
 async function adjustStock(client, key, stock) {
   await client.query(`
     INSERT INTO stock_movements (product_id, movement_type, quantity_change, notes)
@@ -417,10 +426,16 @@ router.post("/restore", async (req, res) => {
       items.length > 10000 || customers.length > 10000 || receipts.length > 25000 ||
       productUnits.length > 10000) fail("File backup tidak valid.");
   const paymentStates = receipts.map(restorePaymentState);
-  await atomic(async (client) => {
-    await client.query("LOCK TABLE customers, products, transactions, income_entries IN SHARE ROW EXCLUSIVE MODE");
-    const { rows: [state] } = await client.query("SELECT EXISTS (SELECT FROM customers UNION ALL SELECT FROM products UNION ALL SELECT FROM transactions UNION ALL SELECT FROM income_entries) AS occupied");
-    if (state.occupied) fail("Pemulihan membutuhkan database kosong agar data dan catatan stok yang ada tetap aman.", 409);
+  const restored = await atomic(async (client) => {
+    if (req.query.replace === "true") {
+      // Keep generated row IDs increasing so stale devices cannot target newly imported products by an old ID.
+      await client.query(`TRUNCATE products, product_units, customers, transactions, transaction_items,
+        stock_movements, sync_records, income_entries CONTINUE IDENTITY`);
+    } else {
+      await client.query("LOCK TABLE customers, products, transactions, income_entries IN SHARE ROW EXCLUSIVE MODE");
+      const { rows: [state] } = await client.query("SELECT EXISTS (SELECT FROM customers UNION ALL SELECT FROM products UNION ALL SELECT FROM transactions UNION ALL SELECT FROM income_entries) AS occupied");
+      if (state.occupied) fail("Konfirmasi penggantian data toko diperlukan untuk memulihkan backup.", 409);
+    }
     for (const unit of productUnits) await saveProductUnit(client, unit);
     const productIds = new Map();
     const customerIds = new Map();
@@ -475,10 +490,11 @@ router.post("/restore", async (req, res) => {
     for (const entry of incomeEntries) {
       await client.query("INSERT INTO income_entries (entry_date, description, category, amount) VALUES ($1,$2,$3,$4)", incomeInput(entry ?? {}));
     }
-    if (invoiceSequence) await client.query("SELECT setval('dashboard_invoice_seq', $1)", [invoiceSequence]);
     await client.query("INSERT INTO dashboard_settings VALUES ('lastBackup', NOW()), ('lastSync', NOW()) ON CONFLICT (name) DO UPDATE SET value=excluded.value");
+    if (invoiceSequence) await client.query("SELECT setval('dashboard_invoice_seq', GREATEST(last_value, $1)) FROM dashboard_invoice_seq", [invoiceSequence]);
+    return snapshot(client);
   });
-  reply(res, await consistentSnapshot());
+  reply(res, restored);
 });
 
 router.use((error, _req, res, next) => {

@@ -504,6 +504,7 @@
 .nota-customer-list button > span:last-child { display: grid; }
 .nota-customer-profile { padding: 20px; }
 .nota-customer-profile h2 { font-size: 26px; }
+.nota-customer-profile-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .nota-customer-profile > p { font-size: 19px; }
 .nota-customer-contact { display: flex; flex-wrap: wrap; gap: 19px; margin-block: 14px 20px; }
 .nota-customer-contact span { display: inline-flex; gap: 6px; align-items: center; }
@@ -528,8 +529,10 @@
 .nota-customer-fields { display: grid; gap: 15px; padding: 19px 20px; }
 .nota-customer-fields label { display: grid; gap: 6px; font-weight: 600; }
 .nota-customer-fields input { min-height: 50px; font-weight: 400; }
+.nota-customer-fields select { min-height: 50px; padding: 10px 16px; border: 1px solid #c4cfca; border-radius: 12px; background: white; color: inherit; font: inherit; font-weight: 400; }
 .nota-customer-dialog footer { border-top: 1px solid var(--nota-line); }
 .nota-customer-dialog footer button { flex: 1; min-height: 48px; font-weight: 700; }
+.nota-confirm-dialog h2, .nota-confirm-dialog p { overflow-wrap: anywhere; }
 
 @media (max-width: 950px) {
   .nota-customer-layout { grid-template-columns: 1fr; }
@@ -738,6 +741,10 @@
 .nota-finance { display: grid; gap: 16px; }
 .nota-finance .nota-heading { margin-bottom: 0; }
 .nota-finance-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.nota-export-options { display: grid; gap: 8px; padding: 16px 20px; }
+.nota-export-options label { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 8px 14px; border: 1px solid var(--nota-line); border-radius: 12px; cursor: pointer; }
+.nota-export-options label:has(:checked) { background: var(--nota-tint); border-color: var(--nota-accent); }
+.nota-export-options input { width: 18px; height: 18px; margin: 0; accent-color: var(--nota-accent); }
 .nota-page .nota-finance-actions button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; padding-inline: 20px; font-weight: 700; }
 .nota-page .nota-finance-actions button:not(.nota-primary) { border: 2px solid var(--nota-accent); color: var(--nota-accent); }
 .nota-finance-actions .nota-icon { width: 20px; height: 20px; }

@@ -123,9 +123,19 @@ try {
   assert.equal(new Date(repeatedPaymentRow.paid_at).getTime(), new Date(firstPayment.paid_at).getTime());
   await request("/receipts/" + first.number + "/payment", "PATCH", { paymentMethod: "cash" }, 409);
 
+  const customerPath = "/customers/" + customer.id;
+  const changes = { name: "Warung baru", owner: "Bu Ani", phone: "08123456", area: "Jl. Melati" };
+  await request(customerPath, "PUT", { ...changes, name: "  " }, 400);
+  await request("/customers/999999999", "PUT", changes, 404);
+  const updatedCustomer = await request(customerPath, "PUT", changes);
+  assert.deepEqual(updatedCustomer, { ...changes, id: customer.id, initial: "W" });
   const cashReceipt = await request("/receipts", "POST", {
     ...draft, clientId: randomUUID(), status: "ready", items: [{ key: product.key, quantity: 1, price: 60000 }],
   }, 201);
+  data = await request();
+  assert.deepEqual(data.customers, [updatedCustomer]);
+  assert.deepEqual(data.receipts.find((receipt) => receipt.number === first.number).customer, customer);
+  assert.deepEqual(data.receipts.find((receipt) => receipt.number === cashReceipt.number).customer, updatedCustomer);
   await request("/receipts/" + cashReceipt.number + "/status", "PATCH", { status: "delivered" });
   const cashPayment = await request("/receipts/" + cashReceipt.number + "/payment", "PATCH", { paymentMethod: "cash" });
   assert.equal(cashPayment.paymentMethod, "cash");
@@ -249,6 +259,11 @@ try {
   const backedUpTransfer = backup.receipts[transferredReceiptIndex];
   assert.ok(backedUpTransfer.paidAt);
   await request("/restore", "POST", backup, 409);
+  const beforeReplace = await request();
+  const brokenBackup = structuredClone(backup);
+  brokenBackup.receipts[transferredReceiptIndex].total = 0;
+  await request("/restore?replace=true", "POST", brokenBackup, 400);
+  assert.deepEqual(await request(), beforeReplace);
 
   // Reset fixtures only after proving this pool is using the schema created above.
   await pool.query(`TRUNCATE "${schema}".sync_records, "${schema}".stock_movements, "${schema}".transaction_items,
@@ -311,9 +326,13 @@ try {
   assert.equal(legacyReceipt.paymentMethod, null);
   assert.equal(legacyReceipt.paidAt, null);
 
-  await pool.query(`TRUNCATE "${schema}".sync_records, "${schema}".stock_movements, "${schema}".transaction_items,
-    "${schema}".transactions, "${schema}".products, "${schema}".customers, "${schema}".income_entries RESTART IDENTITY`);
-  const restoredLatest = await request("/restore", "POST", backup);
+  const oldProduct = await request("/products", "POST", { ...values, name: "Hanya ada sebelum pemulihan" }, 201);
+  await request("/product-units", "POST", { name: "unit lama" });
+  const restoredLatest = await request("/restore?replace=true", "POST", backup);
+  assert.equal(restoredLatest.items.length, backup.items.length);
+  assert.ok(restoredLatest.items.every((item) => Number(item.key) > Number(oldProduct.key)));
+  assert.deepEqual(restoredLatest.productUnits, backup.productUnits);
+  assert.equal(restoredLatest.receipts.length, backup.receipts.length);
   const restoredLatestTransfer = restoredLatest.receipts.find((receipt) => receipt.number === first.number);
   assert.equal(new Date(restoredLatestTransfer.paidAt).getTime(), new Date(backedUpTransfer.paidAt).getTime());
   assert.deepEqual(restoredLatest.incomeEntries.map(({ date, description, category, amount }) => ({ date, description, category, amount })),

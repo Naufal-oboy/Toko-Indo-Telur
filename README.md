@@ -22,7 +22,7 @@ Sistem Nota Digital & Chatbot Toko Indo Telur adalah aplikasi kasir berbasis web
 | **Implemented** | API Dashboard (`/api/dashboard`) | Semua endpoint memerlukan sesi: snapshot, pelanggan, produk/stok, satuan, nota, pembayaran, pemasukan manual (`POST /income`, `DELETE /income/:id`), serta backup/restore. Snapshot juga memuat `incomeEntries`. |
 | **Implemented** | Database & Migration PostgreSQL | Migration `001`–`010`: skema inti, dashboard, pembayaran, webhook/outbox, satuan produk, recovery webhook, akun/sesi, OTP reset password, serta pemasukan manual. Constraint stok, trigger audit movement, dan idempotensi receipt tersedia. |
 | **Implemented** | Frontend Dashboard Kasir | Antarmuka React 19 + Vite: pembuatan nota 3-langkah, riwayat/CSV, produk, pelanggan, backup/restore, akun, pemulihan password, dan catatan pemasukan. Antarmuka pembayaran belum dihubungkan ke endpoint payment. |
-| **Implemented** | Ekspor Riwayat CSV | Mengunduh file `.csv` riwayat nota langsung dari browser. |
+| **Implemented** | Ekspor riwayat nota dan pemasukan | Mengunduh seluruh hasil filter sebagai laporan Excel berformat atau CSV. Nama file memuat tanggal ekspor. |
 | **Implemented** | AI Intent Classification & Product Matcher | Layanan FastAPI (publik di `https://winsencoded-toko-indo-telur-ai.hf.space`): klasifikasi 5 kelas intent (`sapaan`, `format_pesanan`, `cek_stok`, `cek_harga`, `lainnya`) dengan model `tfidf_linear_svc` hasil retraining dataset handoff Data Science (`Accuracy 0.9583`, `Macro-F1 0.9599` pada 48 sampel uji terdeduplikasi; data dummy sintetis, bukan performa produksi), pencocokan produk toleran typo via RapidFuzz, dan saran balasan Gemini dengan *factuality guard*. |
 | **Partially Implemented** | Integrasi Chatbot Backend & Webhook WhatsApp (`/api/chatbot/*`) | Express terhubung ke AI Service publik, membaca katalog aktif PostgreSQL secara *read-only* (`BR-08`), memvalidasi signature Meta (`X-Hub-Signature-256`), melacak status pengiriman (`pending`, `processing`, `sent`, `failed`, `unknown`) di PostgreSQL `webhook_deliveries`, mendukung retry menggunakan balasan tersimpan tanpa memanggil ulang AI, serta menyediakan outbound Meta Graph API. Endpoint administrasi memakai `CHATBOT_ADMIN_API_KEY`; webhook Meta tetap publik dengan validasi khususnya; simulator nonaktif secara default dan ditolak di production. |
 | **Implemented** | Nota Offline & Sinkronisasi | Setelah dibuka online, versi build dapat dibuka ulang untuk membuat nota dengan katalog dan pelanggan terakhir. Antrean `pending` tersinkron otomatis saat koneksi kembali (single-flight lock), atau lewat menu Sinkron untuk mencoba ulang / meninjau nota `failed`. |
@@ -94,7 +94,7 @@ npm.cmd run dev
 Buka [Produk dan stok](http://localhost:5173/produk) atau [Nota baru](http://localhost:5173/nota-baru). Database baru dimulai kosong. Tambahkan produk beserta stok awal, lalu tambahkan pelanggan dari Nota baru.
 
 - Jika server terputus setelah halaman terbuka, nota dapat masuk antrean browser. Gunakan **Sinkronkan sekarang** untuk mengirim ulang. Server memeriksa stok dan harga saat menerima nota, serta mencegah nota ganda berdasarkan ID pengiriman.
-- Backup JSON v2 mencakup produk, stok saat ini, pelanggan, dan nota yang sudah diterima server, termasuk status, metode, dan waktu pembayaran bila tersedia. Pemulihan menggunakan database kosong yang sudah dimigrasi; backup historis tanpa `paidAt` tetap didukung. Riwayat pergerakan stok dari database sumber tetap berada di database sumber.
+- Backup JSON v2 mencakup produk, stok saat ini, satuan, pelanggan, nota beserta pembayaran, dan pemasukan manual. Setelah memilih file, tekan **Yes** untuk mengganti data toko atau **No** untuk membatalkan. Stok dipulihkan dari saldo dalam file. Riwayat pergerakan stok sebelumnya terhapus saat penggantian berhasil. Akun pengguna tetap dapat digunakan. Jika isi backup gagal divalidasi, transaksi pemulihan dibatalkan.
 - Untuk pengujian API dashboard, jalankan `npm.cmd run test:dashboard` dari `backend`. Uji memakai skema PostgreSQL terpisah dan menghapus skema uji setelah selesai.
 
 ### Menguji mode offline
@@ -367,6 +367,7 @@ Pengujian yang sudah dapat dijalankan dan diverifikasi di repository ini:
 | `DELETE` | `/api/products/:id` | Sesi | Hapus produk (ditolak jika memiliki relasi transaksi/stok) |
 | `GET` | `/api/dashboard/` | Sesi | Mengambil snapshot lengkap produk, pelanggan, riwayat nota, `productUnits`, `incomeEntries`, & pengaturan |
 | `POST` | `/api/dashboard/customers` | Sesi | Tambah data pelanggan baru |
+| `PUT` | `/api/dashboard/customers/:id` | Sesi | Edit nama toko, pemilik, nomor HP, dan alamat pelanggan |
 | `POST` | `/api/dashboard/products` | Sesi | Tambah produk dashboard beserta stok awal |
 | `POST` | `/api/dashboard/product-units` | Sesi | Simpan satuan tambahan untuk dropdown produk |
 | `PUT` | `/api/dashboard/products/:id` | Sesi | Ubah produk dashboard & sesuaikan stok via stock_movements |
@@ -378,7 +379,7 @@ Pengujian yang sudah dapat dijalankan dan diverifikasi di repository ini:
 | `POST` | `/api/dashboard/income` | Sesi | Catat pemasukan manual di luar nota |
 | `DELETE` | `/api/dashboard/income/:id` | Sesi | Hapus entri pemasukan manual |
 | `POST` | `/api/dashboard/backup` | Sesi | Unduh cadangan JSON v2 produk, pelanggan, nota, satuan, `incomeEntries`, dan stok terkini |
-| `POST` | `/api/dashboard/restore` | Sesi | Pulihkan cadangan JSON v2 ke database kosong |
+| `POST` | `/api/dashboard/restore` | Sesi | Pulihkan cadangan JSON v2. Gunakan `?replace=true` setelah konfirmasi untuk mengganti data toko yang sudah ada. |
 | `GET` | `/api/chatbot/health` | Publik | Memeriksa koneksi Express ke AI Service dan status konfigurasi non-rahasia |
 | `GET` | `/api/chatbot/settings` | Admin API Key | Membaca status toggle `auto_reply_stock_enabled` |
 | `PUT` | `/api/chatbot/settings` | Admin API Key | Mengubah toggle jawaban stok otomatis |

@@ -128,14 +128,36 @@ function downloadFile(name, blob) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-function exportReceipts(receipts) {
-  const rows = [
-    ['Nomor', 'Pelanggan', 'Alamat', 'Tanggal', 'Waktu', 'Total (Rp)', 'Status', 'Sinkron'],
-    ...receipts.map((receipt) =>
-      [receipt.number, receipt.customer.name, receipt.customer.area, receipt.date, receipt.time.replace('.', ':'), receipt.total, historyStatuses[receipt.status], syncLabel(receipt)],
-    ),
-  ]
-  downloadCsv('riwayat-nota.csv', rows)
+function ReportExport({ disabled, exporting, onExport }) {
+  const dialog = useRef(null)
+  function submit(event) {
+    event.preventDefault()
+    const format = new FormData(event.currentTarget).get('format')
+    dialog.current.close()
+    if (!disabled) onExport(format)
+  }
+  return (
+    <>
+      <button type="button" className="nota-primary nota-export" disabled={disabled} aria-busy={exporting}
+        aria-haspopup="dialog" onClick={() => dialog.current.showModal()}>
+        <ActionIcon name="download" loading={exporting} /> {exporting ? 'Mengekspor…' : 'Ekspor'}
+      </button>
+      <dialog ref={dialog} className="nota-customer-dialog" aria-label="Ekspor laporan"
+        onClose={(event) => event.currentTarget.querySelector('form').reset()}>
+        <form onSubmit={submit}>
+          <header><h2>Ekspor laporan</h2></header>
+          <div className="nota-export-options" role="radiogroup" aria-label="Format file">
+            <label><input type="radio" name="format" value="xlsx" defaultChecked /> Excel (.xlsx)</label>
+            <label><input type="radio" name="format" value="csv" /> CSV (.csv)</label>
+          </div>
+          <footer>
+            <button type="button" onClick={() => dialog.current.close()}>Batal</button>
+            <button type="submit" className="nota-primary" disabled={disabled}>Ekspor</button>
+          </footer>
+        </form>
+      </dialog>
+    </>
+  )
 }
 
 function downloadCsv(name, rows) {
@@ -158,7 +180,7 @@ const historyPeriods = [
 const shortHistoryDate = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Makassar' })
 const longHistoryDate = new Intl.DateTimeFormat('id-ID', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Asia/Makassar' })
 
-function ReceiptHistory({ receipts, openReceipt, exportHistory, busy, exporting }) {
+function ReceiptHistory({ receipts, openReceipt, exportReport, busy, exporting }) {
   const [query, setQuery] = useState('')
   const [date, setDate] = useState('')
   const [period, setPeriod] = useState('all')
@@ -175,14 +197,21 @@ function ReceiptHistory({ receipts, openReceipt, exportHistory, busy, exporting 
   const historyPage = usePagination(visible, 10, JSON.stringify([search, date, period, status]))
   const total = visible.reduce((sum, receipt) => sum + receipt.total, 0)
 
+  function exportHistory(format) {
+    return exportReport(format, {
+      title: 'Riwayat nota', filename: 'riwayat-nota', scope: date || historyPeriods.find(([key]) => key === period)[1],
+      headers: ['Nomor', 'Pelanggan', 'Alamat', 'Tanggal', 'Waktu', 'Total (Rp)', 'Status', 'Sinkron'],
+      amountColumn: 5, dateColumn: 3,
+      rows: visible.map((receipt) => [receipt.number, receipt.customer.name, receipt.customer.address || receipt.customer.area,
+        receipt.date, receipt.time.replace('.', ':'), receipt.total, historyStatuses[receipt.status], syncLabel(receipt)]),
+    })
+  }
+
   return (
     <>
       <div className="nota-heading nota-history-heading">
         <div><h1>Riwayat nota</h1><p>{receipts.length} nota tercatat</p></div>
-        <button className="nota-primary nota-export" disabled={!visible.length || busy}
-          aria-busy={exporting} onClick={() => exportHistory(visible)}>
-          <ActionIcon name="download" loading={exporting} /> {exporting ? 'Mengekspor CSV…' : 'Ekspor CSV'}
-        </button>
+        <ReportExport disabled={!visible.length || busy} exporting={exporting} onExport={exportHistory} />
       </div>
       <section className="nota-order-panel nota-history-filters" aria-label="Filter riwayat">
         <div className="nota-history-search">
@@ -406,6 +435,7 @@ export default function ReceiptPage({ initialView = 'new', account, setAccount, 
   const [cacheError, setCacheError] = useState(false)
   const catalogLoaded = useRef(false)
   const [notification, setNotification] = useState(null)
+  const [confirmation, setConfirmation] = useState(null)
   const [activeOperation, setActiveOperation] = useState(null)
   const busy = activeOperation !== null
   const inProgress = useRef(false)
@@ -417,6 +447,34 @@ export default function ReceiptPage({ initialView = 'new', account, setAccount, 
   function notify(type, title, detail) {
     const dialog = type === 'error' ? document.querySelector('.nota-page dialog[open]') : null
     setNotification({ type, title, detail, dialog })
+  }
+
+  function askConfirmation(title, message, labels) {
+    return new Promise((resolve) => setConfirmation({ title, message, ...labels, resolve }))
+  }
+
+  const hasOpenReceipt = view === 'new' && (step === 1 || step === 2)
+  useEffect(() => {
+    if (!hasOpenReceipt) return
+    function warnBeforeUnload(event) {
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener('beforeunload', warnBeforeUnload)
+    return () => window.removeEventListener('beforeunload', warnBeforeUnload)
+  }, [hasOpenReceipt])
+
+  async function leaveReceipt(navigate) {
+    if (activeOperation === 'save-receipt') return
+    if (hasOpenReceipt) {
+      const message = editingDraft || reviewingQueued
+        ? 'Jika kamu meninggalkan halaman ini, perubahan nota yang belum disimpan akan dibatalkan.'
+        : 'Jika kamu meninggalkan halaman ini, nota yang sedang dibuat akan dibatalkan.'
+      const leave = await askConfirmation(step === 2 ? 'Tinggalkan halaman simpan nota?' : 'Tinggalkan pemilihan barang?', message,
+        { cancelLabel: 'Tetap', acceptLabel: 'Tinggalkan' })
+      if (!leave) return
+    }
+    navigate()
   }
 
   function saveProfile(values) {
@@ -581,7 +639,8 @@ export default function ReceiptPage({ initialView = 'new', account, setAccount, 
     setAdding(false)
     setNotice('')
     window.scrollTo(0, 0)
-    if (nextView !== 'customers') {
+    if (nextView !== 'customers' || hasOpenReceipt) {
+      setCustomer(null)
       setStep(0)
       setQuantities({})
       setItemQuery('')
@@ -671,23 +730,14 @@ export default function ReceiptPage({ initialView = 'new', account, setAccount, 
       (stockVerified ? '' : ' Stok terbaru belum bisa diperiksa.'))
   }
 
-  async function addCustomer(event) {
-    event.preventDefault()
-    const form = new FormData(event.currentTarget)
-    const name = form.get('name').trim()
-    const owner = form.get('owner').trim()
-    const area = form.get('area').trim()
-    if (!name) {
-      notify('error', 'Pelanggan gagal ditambahkan.', 'Isi nama toko.')
-      return
-    }
-    await mutate(async () => {
-      await dashboardRequest('/customers', 'POST', { name, owner, area, phone: form.get('phone').trim() })
+  function saveCustomer(values, existing) {
+    return mutate(async () => {
+      const saved = await dashboardRequest(existing ? '/customers/' + existing.id : '/customers', existing ? 'PUT' : 'POST', values)
+      setDirectory((current) => existing ? current.map((entry) => entry.id === saved.id ? saved : entry) : [...current, saved])
       await refresh()
-      setQuery('')
-      setAdding(false)
-      notify('success', 'Pelanggan berhasil ditambahkan.', name)
-    }, 'Pelanggan gagal ditambahkan.')
+      if (!existing) setQuery('')
+      notify('success', existing ? 'Data pelanggan diperbarui.' : 'Pelanggan berhasil ditambahkan.', saved.name)
+    }, existing ? 'Perubahan pelanggan gagal disimpan.' : 'Pelanggan gagal ditambahkan.')
   }
 
   async function saveReceipt() {
@@ -771,7 +821,7 @@ export default function ReceiptPage({ initialView = 'new', account, setAccount, 
         openView('new')
       }
       notify('success', saveAs === 'draft' ? 'Draft berhasil disimpan.' : 'Nota berhasil disimpan.', saved.number)
-    }, 'Nota gagal disimpan.')
+    }, 'Nota gagal disimpan.', 'save-receipt')
   }
 
   async function updateReceiptStatus(receipt, status) {
@@ -791,25 +841,32 @@ export default function ReceiptPage({ initialView = 'new', account, setAccount, 
     }, 'Backup gagal dibuat.', 'backup')
   }
 
-  function exportHistory(receipts) {
+  function exportReport(format, report) {
     return mutate(async () => {
-      // Browser downloads are handed off synchronously. Keep rapid clicks from
-      // requesting the same CSV twice and let the loading indicator paint.
+      const exportedOn = historyDate()
+      const filename = report.filename + '-' + exportedOn + '.' + format
       const clickWindow = new Promise((resolve) => window.setTimeout(resolve, 400))
       await new Promise((resolve) => window.requestAnimationFrame(() => window.setTimeout(resolve, 0)))
       try {
-        exportReceipts(receipts)
-        notify('success', 'File CSV siap diunduh.')
+        if (format === 'xlsx') {
+          const { createReportWorkbook } = await import('./reportWorkbook.js')
+          downloadFile(filename, await createReportWorkbook(report, exportedOn))
+        } else {
+          downloadCsv(filename, [report.headers, ...report.rows])
+        }
+        notify('success', 'Laporan siap diunduh.', filename)
       } finally {
         await clickWindow
       }
-    }, 'Ekspor riwayat gagal.', 'csv')
+    }, 'Ekspor laporan gagal.', 'report')
   }
 
-  async function restoreBackup(data) {
+  async function restoreBackup(data, filename) {
+    if (!await askConfirmation('Pulihkan backup dari ' + filename + '?',
+      'Menggunakan file backup akan mengosongkan database dan menggantinya dengan file backup, apakah anda yakin?')) return
     return mutate(async () => {
       if (queueRef.current.length) throw new Error('Selesaikan antrean sinkron sebelum memulihkan backup.')
-      await applySnapshot(await dashboardRequest('/restore', 'POST', data))
+      await applySnapshot(await dashboardRequest('/restore?replace=true', 'POST', data))
       notify('success', 'Data berhasil dipulihkan.')
     }, 'Pemulihan backup gagal.')
   }
@@ -818,8 +875,8 @@ export default function ReceiptPage({ initialView = 'new', account, setAccount, 
     await syncQueueEntries({ includeFailed: true, automatic: false })
   }
 
-  function discardReceipt(number) {
-    if (!window.confirm('Hapus nota ini dari antrean perangkat?')) return
+  async function discardReceipt(number) {
+    if (!await askConfirmation('Hapus nota dari antrean?', 'Hapus nota ' + number + ' dari antrean perangkat ini?')) return
     return mutate(() => {
       updateQueue(queueRef.current.filter(({ receipt }) => receipt.number !== number))
       notify('success', 'Nota dihapus dari antrean.', number)
@@ -848,7 +905,8 @@ export default function ReceiptPage({ initialView = 'new', account, setAccount, 
     return saved
   }
 
-  function archiveItem(entry) {
+  async function archiveItem(entry) {
+    if (!await askConfirmation('Hapus produk?', 'Hapus “' + entry.name + '” dari daftar produk?')) return false
     return mutate(async () => {
       await dashboardRequest('/products/' + entry.key, 'DELETE')
       await refresh()
@@ -864,8 +922,8 @@ export default function ReceiptPage({ initialView = 'new', account, setAccount, 
     }, 'Pemasukan gagal dicatat.')
   }
 
-  function removeIncome(entry) {
-    if (!window.confirm('Hapus pemasukan "' + entry.description + '"?')) return Promise.resolve(false)
+  async function removeIncome(entry) {
+    if (!await askConfirmation('Hapus pemasukan?', 'Hapus pemasukan “' + entry.description + '”?')) return false
     return mutate(async () => {
       await dashboardRequest('/income/' + entry.id, 'DELETE')
       await refresh()
@@ -875,8 +933,13 @@ export default function ReceiptPage({ initialView = 'new', account, setAccount, 
 
   return (
     <div className="nota-page">
+      {confirmation && <ConfirmDialog {...confirmation} finish={(accepted) => {
+        setConfirmation(null)
+        confirmation.resolve(accepted)
+      }} />}
       {notification && <OperationToast notification={notification} dismiss={setNotification} />}
-      <Sidebar view={view} setView={openView} pendingCount={pendingCount} profile={profile} editProfile={() => setEditingProfile(true)} signOut={signOut} />
+      <Sidebar view={view} setView={(nextView) => leaveReceipt(() => openView(nextView))}
+        pendingCount={pendingCount} profile={profile} editProfile={() => setEditingProfile(true)} signOut={() => leaveReceipt(signOut)} />
       {editingProfile && <ProfileDialog profile={profile} save={saveProfile} close={() => setEditingProfile(false)} />}
       <div className="nota-workspace">
         <header className="nota-topbar">
@@ -922,7 +985,7 @@ export default function ReceiptPage({ initialView = 'new', account, setAccount, 
                 <button type="button" onClick={() => { setAdding(true); setNotice('') }} aria-haspopup="dialog"><Icon name="person" /> Pelanggan baru</button>
               </div>
 
-              {adding && <CustomerForm save={addCustomer} close={() => setAdding(false)} busy={busy} />}
+              {adding && <CustomerForm save={saveCustomer} close={() => setAdding(false)} busy={busy} />}
 
               <div className="nota-grid" id="nota-customer-picker-list">
                 {customerPickerPage.entries.map((entry) => (
@@ -1006,11 +1069,12 @@ export default function ReceiptPage({ initialView = 'new', account, setAccount, 
 
           {view === 'history' && <>
             <div hidden={Boolean(activeReceipt)}><ReceiptHistory receipts={receipts} openReceipt={openHistoryReceipt}
-              exportHistory={exportHistory} busy={busy} exporting={activeOperation === 'csv'} /></div>
+              exportReport={exportReport} busy={busy} exporting={activeOperation === 'report'} /></div>
             {activeReceipt && <ReceiptDetail key={activeReceipt.number} receipt={activeReceipt} items={items} profile={profile}
               back={() => { setReceiptNumber(null); window.scrollTo(0, 0) }} updateStatus={updateReceiptStatus} busy={busy} notify={notify} />}
           </>}
           {view === 'customers' && <CustomersView customers={directory} receipts={receipts} items={items}
+            save={saveCustomer} busy={busy}
             add={() => { openView('new'); setAdding(true) }}
             repeat={(entry, receipt) => {
               openView('new')
@@ -1019,7 +1083,7 @@ export default function ReceiptPage({ initialView = 'new', account, setAccount, 
               setNotice('Periksa barang dan jumlah sebelum menyimpan nota baru.')
             }} />}
           {view === 'finance' && <FinanceView receipts={savedReceipts} entries={incomeEntries} add={addIncome} remove={removeIncome}
-            busy={busy} offline={!isOnline || Boolean(loadError)} notify={notify} />}
+            busy={busy} offline={!isOnline || Boolean(loadError)} exportReport={exportReport} exporting={activeOperation === 'report'} />}
           {view === 'products' && <ProductsView items={availableItems} customUnits={customUnits} addUnit={addProductUnit}
             save={saveItem} archive={archiveItem} busy={busy} savingUnit={activeOperation === 'product-unit'} />}
           {view === 'backup' && <BackupView items={items} customers={directory} receipts={savedReceipts} lastBackup={lastBackup}
@@ -1087,6 +1151,26 @@ function DraftStockNotice({ changes, queued }) {
   )
 }
 
+function ConfirmDialog({ title, message, finish, cancelLabel = 'No', acceptLabel = 'Yes' }) {
+  const dialogRef = useRef(null)
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current
+    dialog.showModal()
+    return () => dialog.close()
+  }, [])
+  return (
+    <dialog ref={dialogRef} className="nota-customer-dialog nota-confirm-dialog" aria-labelledby="confirm-title"
+      aria-describedby="confirm-message" onCancel={(event) => { event.preventDefault(); finish(false) }}>
+      <header><h2 id="confirm-title">{title}</h2></header>
+      <p id="confirm-message" className="nota-customer-fields">{message}</p>
+      <footer>
+        <button type="button" autoFocus onClick={() => finish(false)}>{cancelLabel}</button>
+        <button type="button" className="nota-primary" onClick={() => finish(true)}>{acceptLabel}</button>
+      </footer>
+    </dialog>
+  )
+}
+
 function BackupView({ items, customers, receipts, lastBackup, exportBackup, restore, busy, exporting, notify }) {
   async function importBackup(event) {
     const file = event.target.files[0]
@@ -1100,8 +1184,7 @@ function BackupView({ items, customers, receipts, lastBackup, exportBackup, rest
       notify('error', 'File backup tidak valid.', 'Pilih file JSON hasil ekspor dari aplikasi ini.')
       return
     }
-    if (!window.confirm('Pulihkan data dari file ini ke database kosong?')) return
-    await restore(data)
+    await restore(data, file.name)
   }
 
   return (
@@ -1123,7 +1206,7 @@ function BackupView({ items, customers, receipts, lastBackup, exportBackup, rest
         <section className="nota-order-panel nota-backup-card">
           <span className="nota-maintenance-icon nota-restore-icon"><Icon name="upload" /></span>
           <h2>Pulihkan dari file</h2>
-          <p>Pilih file backup (.json) dari aplikasi ini untuk memulihkan data ke database kosong.</p>
+          <p>Pilih file backup (.json) untuk mengganti data toko. Riwayat pergerakan stok lama akan terhapus. Akun tetap dapat digunakan.</p>
           <label className="nota-file-button"><input type="file" accept=".json,application/json" disabled={busy} onChange={importBackup} /><Icon name="file" /> Pilih file backup</label>
         </section>
       </div>
@@ -1229,13 +1312,14 @@ function financeDateLabel(date) {
 
 function IncomeDialog({ save, close, busy }) {
   const today = historyDate()
+  const [category, setCategory] = useState('Lain-lain')
   async function submit(event) {
     event.preventDefault()
     const form = new FormData(event.currentTarget)
     const saved = await save({
       date: form.get('date'),
       description: form.get('description').trim(),
-      category: form.get('category').trim(),
+      category: category || form.get('customCategory').trim(),
       amount: Number(form.get('amount')),
     })
     if (saved) close()
@@ -1250,9 +1334,12 @@ function IncomeDialog({ save, close, busy }) {
           <label>Tanggal<input name="date" type="date" defaultValue={today} max={today} required /></label>
           <label>Keterangan<input name="description" placeholder="Misal: Jual kardus bekas" maxLength={200} required pattern=".*\S.*" /></label>
           <label>Kategori
-            <input name="category" list="nota-income-categories" defaultValue="Lain-lain" maxLength={60} required pattern=".*\S.*" />
-            <datalist id="nota-income-categories">{incomeCategories.map((category) => <option key={category} value={category} />)}</datalist>
+            <select name="category" value={category} onChange={(event) => setCategory(event.target.value)}>
+              {incomeCategories.map((name) => <option key={name} value={name}>{name}</option>)}
+              <option value="">Tulis kategori sendiri…</option>
+            </select>
           </label>
+          {category === '' && <label>Nama kategori<input name="customCategory" maxLength={60} required pattern=".*\S.*" /></label>}
           <label>Nominal (Rp)<input name="amount" type="number" inputMode="decimal" min="0.01" step="0.01" placeholder="Misal: 25000" required /></label>
           <p className="nota-account-hint">Pemasukan dari nota yang sudah dibayar tercatat otomatis. Isi ini hanya untuk uang masuk di luar nota.</p>
         </div>
@@ -1262,7 +1349,7 @@ function IncomeDialog({ save, close, busy }) {
   )
 }
 
-function FinanceView({ receipts, entries, add, remove, busy, offline, notify }) {
+function FinanceView({ receipts, entries, add, remove, busy, offline, exportReport, exporting }) {
   const [today] = useState(historyDate)
   const [month, setMonth] = useState(today.slice(5, 7))
   const [year, setYear] = useState(today.slice(0, 4))
@@ -1300,12 +1387,13 @@ function FinanceView({ receipts, entries, add, remove, busy, offline, notify }) 
     setPage(1)
   }
 
-  function exportFinance() {
-    downloadCsv('catatan-keuangan-' + prefix + '.csv', [
-      ['Tanggal', 'Keterangan', 'Pelanggan / catatan', 'Kategori', 'Jenis', 'Nominal (Rp)'],
-      ...visible.map((record) => [record.date, record.title, record.detail, record.category, 'Masuk', record.amount]),
-    ])
-    notify('success', 'File CSV siap diunduh.', visible.length + ' pemasukan · ' + periodLabel)
+  function exportFinance(format) {
+    return exportReport(format, {
+      title: 'Catatan pemasukan', filename: 'catatan-keuangan-' + prefix, scope: periodLabel,
+      headers: ['Tanggal', 'Keterangan', 'Pelanggan / catatan', 'Kategori', 'Jenis', 'Nominal (Rp)'],
+      amountColumn: 5, dateColumn: 0,
+      rows: visible.map((record) => [record.date, record.title, record.detail, record.category, 'Masuk', record.amount]),
+    })
   }
 
   return (
@@ -1313,7 +1401,7 @@ function FinanceView({ receipts, entries, add, remove, busy, offline, notify }) 
       <div className="nota-heading nota-history-heading">
         <div><h1>Catatan keuangan</h1><p>Ringkasan dan riwayat pemasukan usaha dalam satu tempat.</p></div>
         <div className="nota-finance-actions">
-          <button type="button" disabled={!visible.length} onClick={exportFinance}><Icon name="download" /> Ekspor CSV</button>
+          <ReportExport disabled={!visible.length || busy} exporting={exporting} onExport={exportFinance} />
           <button type="button" className="nota-primary" disabled={busy || offline} title={offline ? 'Sambungkan ke server untuk mencatat pemasukan.' : undefined}
             aria-haspopup="dialog" onClick={() => setAdding(true)}>+ Pemasukan</button>
         </div>
@@ -1730,7 +1818,6 @@ function ProductsView({ items, customUnits, addUnit, save, archive, busy, saving
                 <td><div className="nota-product-actions">
                   <button className="nota-text-button" aria-label={'Ubah ' + item.name} aria-haspopup="dialog" onClick={() => openEditor(item)}><Icon name="edit" /> Ubah</button>
                   <button className="nota-text-button nota-delete" disabled={busy} aria-label={'Hapus ' + item.name} onClick={async () => {
-                    if (!window.confirm('Hapus "' + item.name + '" dari daftar produk?')) return
                     if (!await archive(item)) return
                     if (editor?.name && itemKey(editor) === itemKey(item)) setEditor(null)
                   }}><Icon name="trash" /> Hapus</button>
@@ -1746,20 +1833,26 @@ function ProductsView({ items, customUnits, addUnit, save, archive, busy, saving
   )
 }
 
-function CustomerForm({ save, close, busy }) {
+function CustomerForm({ entry, save, close, busy }) {
+  async function submit(event) {
+    event.preventDefault()
+    const fields = new FormData(event.currentTarget)
+    const values = Object.fromEntries(Array.from(fields, ([key, value]) => [key, value.trim()]))
+    if (await save(values, entry)) close()
+  }
   return (
     <dialog className="nota-customer-dialog" aria-labelledby="nota-customer-title"
       ref={(element) => { if (element && !element.open) element.showModal() }}
-      onCancel={(event) => { event.preventDefault(); close() }}>
-      <form onSubmit={save}>
-        <header><h2 id="nota-customer-title">Pelanggan baru</h2><button type="button" aria-label="Tutup" onClick={close}>×</button></header>
+      onCancel={(event) => { event.preventDefault(); if (!busy) close() }}>
+      <form onSubmit={submit}>
+        <header><h2 id="nota-customer-title">{entry ? 'Edit pelanggan' : 'Pelanggan baru'}</h2><button type="button" aria-label="Tutup" disabled={busy} onClick={close}>×</button></header>
         <div className="nota-customer-fields">
-          <label>Nama toko<input name="name" placeholder="Misal: Toko Berkah Jaya" required pattern=".*\S.*" /></label>
-          <label>Nama pemilik (boleh kosong)<input name="owner" /></label>
-          <label>Nomor HP (boleh kosong)<input name="phone" type="tel" placeholder="0812..." /></label>
-          <label>Alamat (boleh kosong)<input name="area" placeholder="Jalan, kelurahan" /></label>
+          <label>Nama toko<input name="name" defaultValue={entry?.name} maxLength={200} placeholder="Misal: Toko Berkah Jaya" required pattern=".*\S.*" /></label>
+          <label>Nama pemilik (boleh kosong)<input name="owner" defaultValue={entry?.owner} maxLength={200} /></label>
+          <label>Nomor HP (boleh kosong)<input name="phone" type="tel" defaultValue={entry?.phone} maxLength={40} placeholder="0812..." /></label>
+          <label>Alamat (boleh kosong)<input name="area" defaultValue={entry?.area ?? entry?.address} maxLength={500} placeholder="Jalan, kelurahan" /></label>
         </div>
-        <footer><button type="button" onClick={close}>Batal</button><button type="submit" disabled={busy} className="nota-primary">Simpan pelanggan</button></footer>
+        <footer><button type="button" disabled={busy} onClick={close}>Batal</button><button type="submit" disabled={busy} className="nota-primary">{busy ? 'Menyimpan…' : entry ? 'Simpan perubahan' : 'Simpan pelanggan'}</button></footer>
       </form>
     </dialog>
   )
@@ -1774,9 +1867,10 @@ function customerLastOrder(receipts, customer) {
   return receipt ? 'Terakhir: ' + receipt.lines.length + ' barang · ' + money(receipt.total) : 'Belum ada nota'
 }
 
-function CustomersView({ customers, receipts, items, add, repeat }) {
+function CustomersView({ customers, receipts, items, add, repeat, save, busy }) {
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState(null)
+  const [editing, setEditing] = useState(null)
   const search = query.trim().toLocaleLowerCase('id-ID')
   const visible = customers.filter((entry) => (entry.name + ' ' + entry.owner).toLocaleLowerCase('id-ID').includes(search))
   const customersPage = usePagination(visible, 6, search)
@@ -1793,6 +1887,14 @@ function CustomersView({ customers, receipts, items, add, repeat }) {
         <button className="nota-export" onClick={add}><Icon name="person" /> Tambah pelanggan</button>
       </div>
       <div className="nota-customer-layout">
+        {editing && <CustomerForm entry={editing} busy={busy} close={() => setEditing(null)} save={async (values, entry) => {
+          const saved = await save(values, entry)
+          if (saved) {
+            setSelected(entry.id)
+            if (!(values.name + ' ' + values.owner).toLocaleLowerCase('id-ID').includes(search)) setQuery(values.name)
+          }
+          return saved
+        }} />}
         <div className="nota-customer-list" id="nota-customers-list">
           <input type="search" aria-label="Cari toko atau pemilik" placeholder="Cari toko atau pemilik" value={query} onChange={(event) => setQuery(event.target.value)} />
           {customersPage.entries.map((entry) => (
@@ -1806,7 +1908,10 @@ function CustomersView({ customers, receipts, items, add, repeat }) {
         </div>
         {active && <div className="nota-customer-detail">
           <section className="nota-order-panel nota-customer-profile">
-            <h2>{active.name}</h2>
+            <div className="nota-customer-profile-heading">
+              <h2>{active.name}</h2>
+              <button type="button" className="nota-text-button" disabled={busy || !active.id} aria-haspopup="dialog" onClick={() => setEditing(active)}><Icon name="edit" /> Edit pelanggan</button>
+            </div>
             {active.owner && <p>{active.owner}</p>}
             <div className="nota-customer-contact nota-muted">{active.phone && <span>☎ {active.phone}</span>}{(active.address || active.area) && <span><Icon name="shop" />{active.address || active.area}</span>}</div>
             <dl><div><dt>Jumlah nota</dt><dd>{orders.length}</dd></div><div><dt>Total belanja</dt><dd>{money(orders.reduce((total, receipt) => total + receipt.total, 0))}</dd></div></dl>
